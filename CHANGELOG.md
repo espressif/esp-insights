@@ -1,3 +1,10 @@
+## 06-Nov-2026 (Example Core Dump Stack Size Fix)
+
+- examples: Raise `CONFIG_ESP32_CORE_DUMP_STACK_SIZE` from 1024 to 2048 in `minimal_diagnostics`, `diagnostics_smoke_test` and the `minimal_diagnostics` README.
+  - With 1024, the core dump overflows its stack while it is saved to flash. No crash backtrace reaches Insights.
+  - This happens on IDF v5.5. IDF v6.0 always uses SHA256 and needs even more stack.
+  - Projects that copied 1024 from the examples or the README should raise it to 2048.
+
 ## 29-Jun-2026 (ESP32-C2 ESP-IDF v6.0 Fix)
 
 - esp_insights: Require `esp_diag_data_store ~1.1.1` (was pinned to `1.1.0`). 1.1.1 guards the RTC store on `SOC_RTC_MEM_SUPPORTED`, so chips without RTC retention RAM (e.g. ESP32-C2) fall back to the RAM store instead of failing to build under ESP-IDF v6.0 (where `RTC_NOINIT_ATTR` is a hard error on such chips).

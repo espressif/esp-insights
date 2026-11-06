@@ -168,9 +168,11 @@ CONFIG_ESP32_ENABLE_COREDUMP_TO_FLASH=y
 CONFIG_ESP32_COREDUMP_DATA_FORMAT_ELF=y
 CONFIG_ESP32_COREDUMP_CHECKSUM_CRC32=y
 CONFIG_ESP32_CORE_DUMP_MAX_TASKS_NUM=64
-CONFIG_ESP32_CORE_DUMP_STACK_SIZE=1024
+CONFIG_ESP32_CORE_DUMP_STACK_SIZE=2048
 EOF
 ```
+
+> Note: The core dump runs on its own stack, sized by `CONFIG_ESP32_CORE_DUMP_STACK_SIZE`. Keep it at 2048 or more. With a smaller value such as 1024, the core dump can overflow this stack while it is saved to flash. The crash backtrace is then lost. IDF v6.0 and later always use a SHA256 checksum, which needs more stack than CRC32.
 
 Reconfigure your project using the following
 
