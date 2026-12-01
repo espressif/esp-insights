@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2021-2022 Espressif Systems (Shanghai) CO LTD
+ * SPDX-FileCopyrightText: 2021-2026 Espressif Systems (Shanghai) CO LTD
  *
  * SPDX-License-Identifier: Apache-2.0
  */
@@ -53,8 +53,9 @@
 #include "freertos/task_snapshot.h"
 #endif
 
-#define DISABLE_INTERRUPTS portSET_INTERRUPT_MASK_FROM_ISR
-#define ENABLE_INTERRUPTS  portCLEAR_INTERRUPT_MASK_FROM_ISR
+#if !CONFIG_FREERTOS_UNICORE
+#include "esp_ipc.h"
+#endif
 
 esp_err_t esp_diag_device_info_get(esp_diag_device_info_t *device_info)
 {
@@ -89,24 +90,45 @@ uint64_t esp_diag_timestamp_get(void)
 }
 
 #ifndef CONFIG_IDF_TARGET_ARCH_RISCV
-static void diag_task_get_bt(esp_diag_task_bt_t *bt_info, XtExcFrame *stack)
+/* Walks the stack from `frame` into bt_info */
+static void diag_bt_from_frame(esp_diag_task_bt_t *bt_info, esp_backtrace_frame_t frame);
+
+/* Backtrace of a task that is not running, from its saved context */
+static void diag_task_get_bt(esp_diag_task_bt_t *bt_info, void *top_of_stack)
 {
-    esp_backtrace_frame_t frame = {
-        .pc = stack->pc,
-        .sp = stack->a1,
-        .next_pc = stack->a0,
-    };
+    esp_backtrace_frame_t frame = {0};
+    const XtExcFrame *exc_frame = (const XtExcFrame *) top_of_stack;
+    if (exc_frame->exit == 0) {
+        /* A task switched out by vPortYield() saves a solicited frame (exit == 0) at
+         * vPortYield()'s stack pointer. Its pc is the return address into the function
+         * that yielded. vPortYield() spills the register windows, so that function's
+         * a0 and a1 are in the base save area just below the frame.
+         */
+        const XtSolFrame *sol_frame = (const XtSolFrame *) top_of_stack;
+        const uint32_t *base_save = (const uint32_t *) top_of_stack;
+        frame.pc = sol_frame->pc;
+        frame.next_pc = base_save[-4];
+        frame.sp = base_save[-3];
+    } else {
+        frame.pc = exc_frame->pc;
+        frame.sp = exc_frame->a1;
+        frame.next_pc = exc_frame->a0;
+    }
+    diag_bt_from_frame(bt_info, frame);
+}
+
+static void diag_bt_from_frame(esp_diag_task_bt_t *bt_info, esp_backtrace_frame_t frame)
+{
+    const uint32_t max_depth = sizeof(bt_info->bt) / sizeof(bt_info->bt[0]);
     uint32_t i = 0;
-    uint32_t max_depth = sizeof(bt_info->bt) / sizeof(bt_info->bt[0]);
     bool corrupted = !(esp_stack_ptr_is_sane(frame.sp) &&
                      esp_ptr_executable((void *)esp_cpu_process_stack_pc(frame.pc)));
 
     bt_info->bt[i++] = esp_cpu_process_stack_pc(frame.pc);
-    while (max_depth-- > 0 && frame.next_pc && !corrupted) {
+    while (i < max_depth && frame.next_pc && !corrupted) {
         if (!esp_backtrace_get_next_frame(&frame)) {
             corrupted = true;
-        }
-        if (corrupted == false) {
+        } else {
             bt_info->bt[i++] = esp_cpu_process_stack_pc(frame.pc);
         }
     }
@@ -115,31 +137,103 @@ static void diag_task_get_bt(esp_diag_task_bt_t *bt_info, XtExcFrame *stack)
 }
 #endif /* !CONFIG_IDF_TARGET_ARCH_RISCV */
 
+/* Spare snapshot slots for tasks created while the snapshot is taken */
+#define TASK_SNAPSHOT_SPARE 4
+
+/* The task running on each core while the snapshot is taken, and where its backtrace starts */
+typedef struct {
+#if !CONFIG_FREERTOS_UNICORE
+    volatile bool other_core_ready;
+    volatile bool snapshot_done;
+#endif
+    struct {
+        TaskHandle_t handle;
+#ifndef CONFIG_IDF_TARGET_ARCH_RISCV
+        esp_backtrace_frame_t start;
+#endif
+    } running[portNUM_PROCESSORS];
+} snapshot_ctrl_t;
+
+/* Records the task running on this core. Call with the scheduler suspended.
+ * esp_backtrace_get_start() returns the frame of the caller of this function, that is
+ * esp_diag_task_snapshot_get() or snapshot_other_core(). Both stay live until the
+ * backtrace is walked.
+ */
+static void snapshot_record_running(snapshot_ctrl_t *ctrl)
+{
+    BaseType_t core = xPortGetCoreID();
+    ctrl->running[core].handle = xTaskGetCurrentTaskHandle();
+#ifndef CONFIG_IDF_TARGET_ARCH_RISCV
+    /* flushes the register windows to the stack */
+    esp_backtrace_get_start(&ctrl->running[core].start.pc, &ctrl->running[core].start.sp,
+                            &ctrl->running[core].start.next_pc);
+#endif
+}
+
+#if !CONFIG_FREERTOS_UNICORE
+/* Runs on the other core: keeps it in this task, with its scheduler suspended,
+ * until the snapshot is done. No kernel lock is held meanwhile.
+ */
+static void snapshot_other_core(void *arg)
+{
+    snapshot_ctrl_t *ctrl = arg;
+    vTaskSuspendAll();
+    snapshot_record_running(ctrl);
+    ctrl->other_core_ready = true;
+    while (!ctrl->snapshot_done) {
+        ;
+    }
+    xTaskResumeAll();
+}
+#endif
+
+/* The snapshot allocates, blocks on the IPC call and suspends the scheduler.
+ * This does not detect a call from inside a critical section.
+ */
+static bool snapshot_allowed(void)
+{
+    return !xPortInIsrContext() && xTaskGetSchedulerState() == taskSCHEDULER_RUNNING;
+}
+
 uint32_t esp_diag_task_snapshot_get(esp_diag_task_info_t *tasks, size_t size)
 {
     if (!tasks || !size) {
         return 0;
     }
-    unsigned irq_state = DISABLE_INTERRUPTS();
-#if !CONFIG_FREERTOS_UNICORE
-    int other_cpu = xPortGetCoreID() ? 0 : 1;
-    esp_cpu_stall(other_cpu);
-#endif
-
-    uint32_t i = 0;
-    uint32_t task_count = uxTaskGetNumberOfTasks();
-    TaskSnapshot_t *snapshots = calloc(task_count, sizeof(TaskSnapshot_t));
+    if (!snapshot_allowed()) {
+        return 0;
+    }
+    uint32_t capacity = uxTaskGetNumberOfTasks() + TASK_SNAPSHOT_SPARE;
+    TaskSnapshot_t *snapshots = calloc(capacity, sizeof(TaskSnapshot_t));
     if (!snapshots) {
         return 0;
     }
-    size_t tcb_size; /* unused */
-    uint32_t count = uxTaskGetSnapshotAll(snapshots, task_count, &tcb_size);
-    if (count == 0) {
+    snapshot_ctrl_t ctrl = {0};
+
+    /* Suspend the scheduler on both cores, as esp_backtrace_print_all_tasks() does.
+     * Stalling the other core instead could stop it while it holds the kernel lock,
+     * which eTaskGetState() then waits on forever.
+     */
+#if !CONFIG_FREERTOS_UNICORE
+    if (esp_ipc_call(!xPortGetCoreID(), snapshot_other_core, &ctrl) != ESP_OK) {
         free(snapshots);
         return 0;
     }
-    for (i = 0; i < count; i++) {
+    while (!ctrl.other_core_ready) {
+        ;
+    }
+#endif
+    vTaskSuspendAll();
+    snapshot_record_running(&ctrl);
+
+    size_t tcb_size; /* unused */
+    uint32_t count = uxTaskGetSnapshotAll(snapshots, capacity, &tcb_size);
+    if (count > size) {
+        count = size;
+    }
+    for (uint32_t i = 0; i < count; i++) {
         TaskHandle_t handle = (TaskHandle_t)snapshots[i].pxTCB;
+        memset(&tasks[i], 0, sizeof(tasks[i]));
         char *name = TASK_GET_NAME(handle);
         if (name && *name) {
             strlcpy(tasks[i].name, name, sizeof(tasks[i].name));
@@ -147,16 +241,26 @@ uint32_t esp_diag_task_snapshot_get(esp_diag_task_info_t *tasks, size_t size)
         tasks[i].state = eTaskGetState(handle);
         tasks[i].high_watermark = uxTaskGetStackHighWaterMark(handle);
 #ifndef CONFIG_IDF_TARGET_ARCH_RISCV
-        diag_task_get_bt(&tasks[i].bt_info, (XtExcFrame *)snapshots[i].pxTopOfStack);
+        /* A running task's saved context is stale. Start from where it recorded itself. */
+        bool running = false;
+        for (int core = 0; core < portNUM_PROCESSORS; core++) {
+            if (handle == ctrl.running[core].handle) {
+                diag_bt_from_frame(&tasks[i].bt_info, ctrl.running[core].start);
+                running = true;
+            }
+        }
+        if (!running) {
+            diag_task_get_bt(&tasks[i].bt_info, snapshots[i].pxTopOfStack);
+        }
 #endif /* !CONFIG_IDF_TARGET_ARCH_RISCV */
     }
-    free(snapshots);
 
+    xTaskResumeAll();
 #if !CONFIG_FREERTOS_UNICORE
-    esp_cpu_unstall(other_cpu);
+    ctrl.snapshot_done = true;
 #endif
-    ENABLE_INTERRUPTS(irq_state);
-    return i;
+    free(snapshots);
+    return count;
 }
 
 #if CONFIG_IDF_TARGET_ARCH_RISCV
@@ -279,6 +383,9 @@ static void print_task_info(esp_diag_task_info_t *task)
 void esp_diag_task_snapshot_dump(void)
 {
     int i;
+    if (!snapshot_allowed()) {
+        return;
+    }
     size_t task_count = uxTaskGetNumberOfTasks();
     esp_diag_task_info_t *tasks = calloc(1, sizeof(esp_diag_task_info_t) * task_count);
     if (!tasks) {

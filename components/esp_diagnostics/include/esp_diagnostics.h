@@ -293,12 +293,22 @@ uint64_t esp_diag_timestamp_get(void);
  *
  * @note Allocate enough memory to store all tasks,
  *       Use uxTaskGetNumberOfTasks() to get number of tasks in system
+ *
+ * @note Call it from a task. It suspends the scheduler on every core while it runs. On a
+ *       dual-core chip it runs an IPC call on the other core at the caller's priority, so a
+ *       higher-priority task that keeps the other core busy delays the snapshot.
+ *
+ * @note It returns 0 when called from an ISR or while the scheduler is not running.
+ *       Do not call it from a critical section.
  */
 uint32_t esp_diag_task_snapshot_get(esp_diag_task_info_t *tasks, size_t size);
 
 /**
  * @brief Dump backtrace and some more details of all tasks
  *        in system to console using \ref ESP_DIAG_EVENT
+ *
+ * @note Call it from a task. It does nothing when called from an ISR or while the
+ *       scheduler is not running. Do not call it from a critical section.
  */
 void esp_diag_task_snapshot_dump(void);
 
