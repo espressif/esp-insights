@@ -134,7 +134,9 @@ esp_err_t esp_diag_variable_add_unit(const char *tag, const char *key, const cha
  * @param[in] data_type Data type of variable \ref esp_diag_data_type_t
  * @param[in] key       Key of variable
  * @param[in] val       Value of variable
- * @param[in] val_sz    Size of val
+ * @param[in] val_sz    Size of val. For a string, pass strlen(): the copy stops at val_sz bytes or at a NUL,
+ *                      and keeps at most 31 characters. 0 copies the whole string, up to 31 characters.
+ *                      Other types fail with ESP_ERR_INVALID_ARG if val_sz is larger than 8 bytes.
  * @param[in] ts        Timestamp in microseconds, this should be the value at the time of data gathering
  *
  * @return ESP_OK if successful, appropriate error code otherwise.
@@ -246,7 +248,9 @@ esp_err_t esp_diag_variable_add_unit(const char *key, const char *unit);
  * @param[in] tag       Tag of variable
  * @param[in] key       Key of variable
  * @param[in] val       Value of variable
- * @param[in] val_sz    Size of val
+ * @param[in] val_sz    Size of val. For a string, pass strlen(): the copy stops at val_sz bytes or at a NUL,
+ *                      and keeps at most 31 characters. 0 copies the whole string, up to 31 characters.
+ *                      Other types fail with ESP_ERR_INVALID_ARG if val_sz is larger than 8 bytes.
  * @param[in] ts        Timestamp in microseconds, this should be the value at the time of data gathering
  *
  * @return ESP_OK if successful, appropriate error code otherwise.

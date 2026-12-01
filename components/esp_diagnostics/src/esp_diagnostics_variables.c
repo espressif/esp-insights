@@ -78,6 +78,20 @@ esp_err_t esp_diag_variable_register(const char *tag, const char *key,
     if (!s_priv_data.init) {
         return ESP_ERR_INVALID_STATE;
     }
+    /* Data points carry only 15 characters of the key, and of the tag with metadata 2.0.
+     * A longer one is cut, so its data does not match this metadata.
+     */
+    const size_t max_len = sizeof(((esp_diag_data_pt_t *)0)->key) - 1;
+#ifdef CONFIG_ESP_INSIGHTS_META_VERSION_10
+    if (strlen(key) > max_len) {
+        ESP_LOGW(TAG, "Key should be at most %d characters, it is cut in data points: %s", (int) max_len, key);
+    }
+#else
+    if (strlen(tag) > max_len || strlen(key) > max_len) {
+        ESP_LOGW(TAG, "Tag and key should be at most %d characters, they are cut in data points: %s %s",
+                 (int) max_len, tag, key);
+    }
+#endif
     if (s_priv_data.variables_count >= DIAG_VARIABLES_MAX_COUNT) {
         ESP_LOGE(TAG, "No space left for more variable");
         return ESP_ERR_NO_MEM;
@@ -264,8 +278,17 @@ esp_err_t esp_diag_variable_report(esp_diag_data_type_t data_type, const char *t
     strlcpy(data.key, key, sizeof(data.key));
     data.ts = ts;
     if (variable->type == ESP_DIAG_DATA_TYPE_STR) {
-        strlcpy(data.value.str, val, sizeof(data.value.str));
+        /* val may not be NUL-terminated: copy at most val_sz bytes, and keep the NUL */
+        /* 0 means the whole string, as before val_sz was used for strings */
+        size_t len = strnlen(val, val_sz ? val_sz : MAX_STR_LEN);
+        if (len > MAX_STR_LEN) {
+            len = MAX_STR_LEN;
+        }
+        memcpy(data.value.str, val, len);
     } else {
+        if (val_sz > sizeof(((esp_diag_data_pt_t *)0)->value)) {
+            return ESP_ERR_INVALID_ARG;
+        }
         memcpy(&data.value, val, val_sz);
     }
 
@@ -308,6 +331,9 @@ esp_err_t esp_diag_variable_add_mac(const char *key, uint8_t *mac)
 
 esp_err_t esp_diag_variable_add_str(const char *key, const char *str)
 {
+    if (!str) {
+        return ESP_ERR_INVALID_ARG;
+    }
     return esp_diag_variable_add(ESP_DIAG_DATA_TYPE_STR, key, str, strlen(str), esp_diag_timestamp_get());
 }
 #else
@@ -343,6 +369,9 @@ esp_err_t esp_diag_variable_report_mac(const char *tag, const char *key, uint8_t
 
 esp_err_t esp_diag_variable_report_str(const char *tag, const char *key, const char *str)
 {
+    if (!str) {
+        return ESP_ERR_INVALID_ARG;
+    }
     return esp_diag_variable_report(ESP_DIAG_DATA_TYPE_STR, tag, key, str, strlen(str), esp_diag_timestamp_get());
 }
 #endif

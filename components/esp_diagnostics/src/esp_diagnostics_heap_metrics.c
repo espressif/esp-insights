@@ -28,7 +28,8 @@
 #ifdef CONFIG_ESP32_SPIRAM_SUPPORT
 #define KEY_EXT_FREE       "ext_free"
 #define KEY_EXT_LFB        "ext_lfb"
-#define KEY_EXT_MIN_FREE   "ext_min_free_ever"
+/* At most 15 characters, the key size of a data point */
+#define KEY_EXT_MIN_FREE   "ext_min_free"
 #endif /* CONFIG_ESP32_SPIRAM_SUPPORT */
 
 #define PATH_HEAP_INTERNAL "heap.internal"
