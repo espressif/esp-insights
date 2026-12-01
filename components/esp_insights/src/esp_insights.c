@@ -31,6 +31,7 @@
 
 #include "esp_insights_client_data.h"
 #include "esp_insights_encoder.h"
+#include "esp_insights_cbor_encoder.h"
 #include "esp_insights_cbor_decoder.h"
 
 #ifdef CONFIG_ESP_INSIGHTS_CMD_RESP_ENABLED
@@ -379,9 +380,22 @@ static void send_boottime_data(void)
     esp_insights_encode_data_begin(s_insights_data.scratch_buf, INSIGHTS_DATA_MAX_SIZE);
     esp_insights_encode_boottime_data();
     len = esp_insights_encode_data_end(s_insights_data.scratch_buf);
+#if CONFIG_ESP_INSIGHTS_COREDUMP_ENABLE
+    if (len == 0 && esp_core_dump_image_check() == ESP_OK) {
+        /* The core dump summary does not fit the send buffer, and never will.
+         * Erase it and send the boot info alone, so the reset reason is kept.
+         */
+        ESP_LOGW(TAG, "Core dump summary does not fit the send buffer. It is not sent.");
+        esp_core_dump_image_erase();
+        esp_insights_encode_data_begin(s_insights_data.scratch_buf, INSIGHTS_DATA_MAX_SIZE);
+        esp_insights_encode_boottime_data();
+        len = esp_insights_encode_data_end(s_insights_data.scratch_buf);
+    }
+#endif /* CONFIG_ESP_INSIGHTS_COREDUMP_ENABLE */
     if (len == 0) {
         ESP_LOGE(TAG, "No boottime data to send");
         s_insights_data.boot_msg_id = 0; // mark it sent
+        return;
     }
 #if INSIGHTS_DEBUG_ENABLED
     ESP_LOGI(TAG, "Sending boottime data of length: %d", len);
@@ -433,9 +447,17 @@ static void send_insights_meta(void)
     memset(s_insights_data.scratch_buf, 0, INSIGHTS_DATA_MAX_SIZE);
     len = esp_insights_encode_meta(s_insights_data.scratch_buf, INSIGHTS_DATA_MAX_SIZE, s_insights_data.app_sha256);
     if (len == 0) {
-#if INSIGHTS_DEBUG_ENABLED
-        ESP_LOGI(TAG, "No metadata to send");
-#endif
+        /* Warn once per boot and metadata version: it is encoded again every period */
+        static bool s_too_big_warned;
+        static uint32_t s_too_big_crc;
+        if (!s_too_big_warned || s_too_big_crc != s_insights_data.meta_crc) {
+            /* The send buffer follows the data store size */
+            ESP_LOGW(TAG, "Metadata needs %u more bytes than the %u-byte send buffer, so it is not sent. "
+                     "Raise CONFIG_RTC_STORE_DATA_SIZE or CONFIG_RAM_STORE_DATA_SIZE.",
+                     (unsigned) esp_insights_cbor_encoder_last_extra_bytes(), (unsigned) INSIGHTS_DATA_MAX_SIZE);
+            s_too_big_warned = true;
+            s_too_big_crc = s_insights_data.meta_crc;
+        }
         return;
     }
 #if INSIGHTS_DEBUG_ENABLED
@@ -532,8 +554,30 @@ static void send_insights_data(void)
         esp_diag_data_store_non_critical_release(non_critical_consumed);
     }
     len = esp_insights_encode_data_end(s_insights_data.scratch_buf);
+    if (len == 0 && critical_consumed && non_critical_consumed) {
+        /* The non-critical data may be what overflowed. It is already released,
+         * so encode the critical data again, alone.
+         */
+#if INSIGHTS_DEBUG_ENABLED
+        ESP_LOGI(TAG, "Data does not fit the send buffer. Sending the critical data alone.");
+#endif
+        esp_insights_encode_data_begin(s_insights_data.scratch_buf, INSIGHTS_DATA_MAX_SIZE);
+        critical_data_size = esp_diag_data_store_critical_read(s_insights_data.read_buf, INSIGHTS_READ_BUF_SIZE);
+        critical_consumed = 0;
+        if (critical_data_size > 0) {
+            critical_consumed = esp_insights_encode_critical_data(s_insights_data.read_buf, critical_data_size);
+        }
+        len = esp_insights_encode_data_end(s_insights_data.scratch_buf);
+    }
     if (!critical_consumed && !non_critical_consumed) {
         len = 0; // just ignore the encoded data
+    } else if (len == 0 && critical_consumed) {
+        /* The critical records alone do not fit the send buffer. They would not
+         * fit next time either, so drop them instead of blocking all later data.
+         */
+        ESP_LOGW(TAG, "Dropping %u bytes of critical data that do not fit the send buffer",
+                 (unsigned) critical_consumed);
+        esp_diag_data_store_critical_release(critical_consumed);
     }
 
     if (len == 0) {

@@ -1,3 +1,13 @@
+## 08-Dec-2026 (CBOR Encoder Overflow Fix)
+
+- esp_insights: Do not send a message that does not fit the send buffer.
+  - On overflow, tinycbor's encoded size was not valid. A wrong length was sent, and the transport read past the buffer.
+  - The encoder now returns 0 on overflow, and the message is not sent.
+- esp_insights: When the data message overflows, the critical data is encoded again on its own. Critical records that still do not fit are dropped, so they do not block later data.
+- esp_insights: A core dump summary that does not fit is erased, and the boot info is sent without it.
+- esp_insights: Metadata that does not fit is logged once per boot and metadata version, with the bytes missing and the option to raise.
+- Bump component version: esp_insights 1.3.8
+
 ## 01-Dec-2026 (Command Response Parser Fix)
 
 - esp_insights: Bound the command path depth in the command-response parser. Entries whose `"n"` path is deeper than the supported depth are rejected and not executed.

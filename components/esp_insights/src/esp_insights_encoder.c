@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+#include <stdint.h>
 #include <string.h>
 #include <esp_diagnostics.h>
 #include <esp_diagnostics_metrics.h>
@@ -56,9 +57,23 @@ static void esp_insights_encode_meta_data(void)
 #endif /* CONFIG_DIAG_ENABLE_VARIABLES */
 }
 
+/* Fills the 3-byte TLV header in front of the CBOR payload.
+ * Returns the total length, or 0 if encoding failed or does not fit the header.
+ */
+static size_t encode_tlv(uint8_t *out_data, uint8_t type, size_t cbor_len)
+{
+    if (cbor_len == 0 || cbor_len > UINT16_MAX - TLV_OFFSET) {
+        return 0;
+    }
+    uint16_t len = cbor_len;
+    out_data[0] = type;                         /* Data type - 1 byte */
+    memcpy(&out_data[1], &len, sizeof(len));    /* Data length - 2 bytes */
+    return cbor_len + TLV_OFFSET;
+}
+
 size_t esp_insights_encode_meta(uint8_t *out_data, size_t out_data_size, char *sha256)
 {
-    if (!out_data || !out_data_size) {
+    if (!out_data || out_data_size <= TLV_OFFSET) {
         return 0;
     }
     char sha[DIAG_HEX_SHA_SIZE + 1];
@@ -69,17 +84,13 @@ size_t esp_insights_encode_meta(uint8_t *out_data, size_t out_data_size, char *s
     esp_insights_cbor_encode_meta_data_begin();
     esp_insights_encode_meta_data();
     esp_insights_cbor_encode_meta_data_end();
-    uint16_t len = esp_insights_cbor_encode_meta_end(out_data + TLV_OFFSET);
-
-    out_data[0] = INSIGHTS_META_DATA_TYPE;      /* Data type indication diagnostics meta - 1 byte */
-    memcpy(&out_data[1], &len, sizeof(len));    /* Data length - 2 bytes */
-    len += TLV_OFFSET;
-    return len;
+    size_t len = esp_insights_cbor_encode_meta_end(out_data + TLV_OFFSET);
+    return encode_tlv(out_data, INSIGHTS_META_DATA_TYPE, len);
 }
 
 esp_err_t esp_insights_encode_data_begin(void *out_data, size_t out_data_size)
 {
-    if (!out_data || !out_data_size) {
+    if (!out_data || out_data_size <= TLV_OFFSET) {
         return ESP_ERR_INVALID_ARG;
     }
     esp_insights_cbor_encode_diag_begin(out_data + TLV_OFFSET, out_data_size - TLV_OFFSET, INSIGHTS_VERSION);
@@ -89,7 +100,7 @@ esp_err_t esp_insights_encode_data_begin(void *out_data, size_t out_data_size)
 
 size_t esp_insights_encode_conf_meta(uint8_t *out_data, size_t out_data_size, char *sha256)
 {
-    if (!out_data || !out_data_size) {
+    if (!out_data || out_data_size <= TLV_OFFSET) {
         return 0;
     }
     char sha[DIAG_HEX_SHA_SIZE + 1];
@@ -102,12 +113,8 @@ size_t esp_insights_encode_conf_meta(uint8_t *out_data, size_t out_data_size, ch
     // esp_insights_encode_conf_meta_data();
     esp_insights_cbor_encode_conf_meta_data_end();
 
-    uint16_t len = esp_insights_cbor_encode_meta_end(out_data + TLV_OFFSET);
-
-    out_data[0] = INSIGHTS_META_DATA_TYPE;      /* Data type indication diagnostics meta - 1 byte */
-    memcpy(&out_data[1], &len, sizeof(len));    /* Data length - 2 bytes */
-    len += TLV_OFFSET;
-    return len;
+    size_t len = esp_insights_cbor_encode_meta_end(out_data + TLV_OFFSET);
+    return encode_tlv(out_data, INSIGHTS_META_DATA_TYPE, len);
 }
 
 void esp_insights_encode_boottime_data(void)
@@ -152,12 +159,8 @@ size_t esp_insights_encode_conf_end(uint8_t *out_data)
         return 0;
     }
     esp_insights_cbor_encode_diag_data_end();
-    uint16_t len = esp_insights_cbor_encode_diag_end(out_data + TLV_OFFSET);
-
-    out_data[0] = INSIGHTS_CONF_DATA_TYPE;      /* Data type indicating diagnostics - 1 byte */
-    memcpy(&out_data[1], &len, sizeof(len));    /* Data length - 2 bytes */
-    len += TLV_OFFSET;
-    return len;
+    size_t len = esp_insights_cbor_encode_diag_end(out_data + TLV_OFFSET);
+    return encode_tlv(out_data, INSIGHTS_CONF_DATA_TYPE, len);
 }
 
 size_t esp_insights_encode_critical_data(const void *data, size_t data_size)
@@ -208,10 +211,6 @@ size_t esp_insights_encode_data_end(uint8_t *out_data)
         return 0;
     }
     esp_insights_cbor_encode_diag_data_end();
-    uint16_t len = esp_insights_cbor_encode_diag_end(out_data + TLV_OFFSET);
-
-    out_data[0] = INSIGHTS_DATA_TYPE;               /* Data type indicating diagnostics - 1 byte */
-    memcpy(&out_data[1], &len, sizeof(len));    /* Data length - 2 bytes */
-    len += TLV_OFFSET;
-    return len;
+    size_t len = esp_insights_cbor_encode_diag_end(out_data + TLV_OFFSET);
+    return encode_tlv(out_data, INSIGHTS_DATA_TYPE, len);
 }
