@@ -1,3 +1,9 @@
+## 01-Dec-2026 (Command Response Parser Fix)
+
+- esp_insights: Bound the command path depth in the command-response parser. Entries whose `"n"` path is deeper than the supported depth are rejected and not executed.
+- esp_insights: Validate the command depth and command store capacity when registering a command-response handler.
+- Bump component version: esp_insights 1.3.5
+
 ## 06-Nov-2026 (Example Core Dump Stack Size Fix)
 
 - examples: Raise `CONFIG_ESP32_CORE_DUMP_STACK_SIZE` from 1024 to 2048 in `minimal_diagnostics`, `diagnostics_smoke_test` and the `minimal_diagnostics` README.

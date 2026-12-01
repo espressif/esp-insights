@@ -108,6 +108,15 @@ esp_err_t esp_insights_cmd_resp_register_cmd(esp_insights_cmd_cb_t cb, void *prv
 {
     int idx = s_cmd_resp_data.cmd_cnt;
 
+    if (cmd_depth <= 0 || cmd_depth > MAX_CMD_DEPTH) {
+        ESP_LOGE(TAG, "Invalid command depth %d (max %d)", cmd_depth, MAX_CMD_DEPTH);
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (idx >= CMD_STORE_SIZE) {
+        ESP_LOGE(TAG, "Command store full, cannot register more than %d commands", CMD_STORE_SIZE);
+        return ESP_ERR_NO_MEM;
+    }
+
     va_list valist;
     va_start(valist, cmd_depth);
     for (int i = 0; i < cmd_depth; i++) {
@@ -160,6 +169,11 @@ static void insights_cmd_parser_clear_cmd_tree(char *cmd_tree[])
 
 static void insights_cmd_parser_add_cmd_to_tree(char * cmd_tree[], char *cmd, int pos)
 {
+    if (pos < 0 || pos >= MAX_CMD_DEPTH) {
+        ESP_LOGE(TAG, "Command path position %d out of range", pos);
+        free(cmd);
+        return;
+    }
     ESP_LOGV(TAG, "Adding %s to command path\n", cmd);
     /* free depth already consumed */
     for (int i = pos; i < MAX_CMD_DEPTH; i++) {
@@ -318,6 +332,15 @@ static esp_err_t esp_insights_cmd_resp_parse_one_entry(cbor_parse_ctx_t *ctx)
                                 ESP_LOGE(TAG, "Invalid entry");
                                 break;
                             }
+                            if (cmd_depth >= MAX_CMD_DEPTH) {
+                                /* consume remaining elements so the container can be exited cleanly */
+                                if (ret == ESP_OK) {
+                                    ESP_LOGE(TAG, "Command path deeper than %d, ignoring the entry", MAX_CMD_DEPTH);
+                                }
+                                free(buffer);
+                                ret = ESP_FAIL;
+                                continue;
+                            }
                             insights_cmd_parser_add_cmd_to_tree(cmd_tree, buffer, cmd_depth);
                             ++cmd_depth;
                         }
@@ -357,7 +380,9 @@ static esp_err_t esp_insights_cmd_resp_parse_one_entry(cbor_parse_ctx_t *ctx)
         }
     }
 
-    insights_cmd_resp_search_execute_cmd_store(cmd_tree, cmd_depth);
+    if (ret == ESP_OK) {
+        insights_cmd_resp_search_execute_cmd_store(cmd_tree, cmd_depth);
+    }
     insights_cmd_parser_clear_cmd_tree(cmd_tree);
 
     return ret;
