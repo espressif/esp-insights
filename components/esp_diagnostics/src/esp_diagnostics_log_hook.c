@@ -78,18 +78,36 @@ static void get_tlv_from_ap(esp_diag_log_data_t *log, const char *format, va_lis
         } else {
             continue;
         }
+        if (*p == '%') {
+            /* "%%" prints a percent sign and takes no argument */
+            continue;
+        }
         /* skip zero or more flags */
         while (*p == '#' || *p == '0' || *p == '-' || *p == ' ' || *p == '+' || *p == '\'') {
             p++;
         }
-        /* skip the field width digits */
+        /* skip the field width: digits, or '*' which takes an int argument */
+        if (*p == '*') {
+            va_arg(ap, int);
+            p++;
+        }
         while (*p >= '0' && *p <= '9') {
             p++;
         }
-        /* skip precision bytes, period(.) followed by digits */
+        /* precision: period(.) followed by digits, or by '*' which takes an int argument */
+        int precision = -1;
         if (*p == '.') {
             p++;
+            precision = 0;
+            if (*p == '*') {
+                precision = va_arg(ap, int);
+                p++;
+            }
             while (*p >= '0' && *p <= '9') {
+                /* msg_args holds less than 256 bytes, so a larger precision changes nothing */
+                if (precision >= 0 && precision <= UINT8_MAX) {
+                    precision = precision * 10 + (*p - '0');
+                }
                 p++;
             }
         }
@@ -133,6 +151,10 @@ static void get_tlv_from_ap(esp_diag_log_data_t *log, const char *format, va_lis
                     mf = MOD_L;
                     len = sizeof(long double);
                     break;
+                case 'q':   /* BSD alias of ll */
+                    mf = MOD_ll;
+                    len = sizeof(long long);
+                    break;
                 default:
                     _default = true;
                     break;
@@ -141,6 +163,10 @@ static void get_tlv_from_ap(esp_diag_log_data_t *log, const char *format, va_lis
                 break;
             }
             p++;
+        }
+        if (*p == '\0') {
+            /* incomplete conversion at the end of the format */
+            break;
         }
         /* specifier, character that specifies the type of conversion to be applied */
         memset(&arg_val, 0, sizeof(arg_val));
@@ -170,9 +196,10 @@ static void get_tlv_from_ap(esp_diag_log_data_t *log, const char *format, va_lis
                         err = append_arg(log->msg_args, &out_size, arg_max_len, ARG_TYPE_L, len, &arg_val.l);
                         break;
                         break;
+                    case MOD_L:  /* GCC reads %Ld as long long */
                     case MOD_ll: /* long long */
                         arg_val.ll = va_arg(ap, long long);
-                        err = append_arg(log->msg_args, &out_size, arg_max_len, ARG_TYPE_LL, len, &arg_val.ll);
+                        err = append_arg(log->msg_args, &out_size, arg_max_len, ARG_TYPE_LL, sizeof(long long), &arg_val.ll);
                         break;
                     case MOD_j:
                         /* intmax_t */
@@ -191,7 +218,7 @@ static void get_tlv_from_ap(esp_diag_log_data_t *log, const char *format, va_lis
             case 'O':   /* equivalent to lo */
             case 'U':   /* equivalent to lu */
                 arg_val.ul = va_arg(ap, unsigned long);
-                err = append_arg(log->msg_args, &out_size, arg_max_len, ARG_TYPE_ULL, sizeof(unsigned long), &arg_val.ul);
+                err = append_arg(log->msg_args, &out_size, arg_max_len, ARG_TYPE_UL, sizeof(unsigned long), &arg_val.ul);
                 break;
             case 'o':
             case 'u':
@@ -217,9 +244,10 @@ static void get_tlv_from_ap(esp_diag_log_data_t *log, const char *format, va_lis
                         arg_val.ul = va_arg(ap, unsigned long);
                         err = append_arg(log->msg_args, &out_size, arg_max_len, ARG_TYPE_UL, len, &arg_val.ul);
                         break;
+                    case MOD_L:  /* GCC reads %Lu as unsigned long long */
                     case MOD_ll: /* unsigned long long */
                         arg_val.ull = va_arg(ap, unsigned long long);
-                        err = append_arg(log->msg_args, &out_size, arg_max_len, ARG_TYPE_ULL, len, &arg_val.ull);
+                        err = append_arg(log->msg_args, &out_size, arg_max_len, ARG_TYPE_ULL, sizeof(unsigned long long), &arg_val.ull);
                         break;
                     case MOD_j: /* uintmax_t */
                         arg_val.umx = va_arg(ap, uintmax_t);
@@ -242,17 +270,14 @@ static void get_tlv_from_ap(esp_diag_log_data_t *log, const char *format, va_lis
             case 'g':
             case 'G':
                 switch (mf) {
-                    case MOD_NONE: /* double */
-                    case MOD_l:    /* double */
-                        len = sizeof(double);
-                        arg_val.d = va_arg(ap, double);
-                        err = append_arg(log->msg_args, &out_size, arg_max_len, ARG_TYPE_DOUBLE, len, &arg_val.d);
-                        break;
                     case MOD_L: /* long double */
                         arg_val.ld = va_arg(ap, long double);
                         err = append_arg(log->msg_args, &out_size, arg_max_len, ARG_TYPE_LDOUBLE, len, &arg_val.ld);
                         break;
-                    default:
+                    default:       /* double, also for an invalid modifier such as %hf */
+                        len = sizeof(double);
+                        arg_val.d = va_arg(ap, double);
+                        err = append_arg(log->msg_args, &out_size, arg_max_len, ARG_TYPE_DOUBLE, len, &arg_val.d);
                         break;
                 }
                 break;
@@ -260,15 +285,17 @@ static void get_tlv_from_ap(esp_diag_log_data_t *log, const char *format, va_lis
                 arg_val.c = va_arg(ap, int);
                 err = append_arg(log->msg_args, &out_size, arg_max_len, ARG_TYPE_CHAR, sizeof(char), &arg_val.c);
                 break;
-            case 's': /* array of chars */
+            case 's': { /* array of chars */
                 arg_val.str = va_arg(ap, char *);
-                if (arg_val.str) {
-                    len = strlen(arg_val.str);
-                } else {
-                    len = 0;
+                /* store what fits: at most the precision, and never past the buffer */
+                size_t max_len = (out_size + 2 < arg_max_len) ? (size_t)(arg_max_len - out_size - 2) : 0;
+                if (precision >= 0 && (size_t) precision < max_len) {
+                    max_len = precision;
                 }
+                len = arg_val.str ? strnlen(arg_val.str, max_len) : 0;
                 err = append_arg(log->msg_args, &out_size, arg_max_len, ARG_TYPE_STR, len, arg_val.str);
                 break;
+            }
             case 'n': /* %n outputs the number of bytes printed till that point, so will skip it */
                 va_arg(ap, int);
                 break;
@@ -287,8 +314,11 @@ static void get_tlv_from_ap(esp_diag_log_data_t *log, const char *format, va_lis
 
 static esp_err_t write_data(void *data, size_t len)
 {
-    if (s_priv_data.config.write_cb) {
-        return s_priv_data.config.write_cb(data, len, s_priv_data.config.cb_arg);
+    /* read once: deinit may clear the config while a log is in flight */
+    esp_diag_log_write_cb_t write_cb = s_priv_data.config.write_cb;
+    void *cb_arg = s_priv_data.config.cb_arg;
+    if (write_cb) {
+        return write_cb(data, len, cb_arg);
     }
     return ESP_FAIL;
 }
@@ -378,7 +408,7 @@ static void esp_diag_log(esp_log_level_t level, uint32_t pc, const char *tag, co
 
 esp_err_t esp_diag_log_hook_init(esp_diag_log_config_t *config)
 {
-    if (!config && !config->write_cb) {
+    if (!config || !config->write_cb) {
         return ESP_ERR_INVALID_ARG;
     }
     if (s_priv_data.init) {
@@ -386,6 +416,19 @@ esp_err_t esp_diag_log_hook_init(esp_diag_log_config_t *config)
     }
     memcpy(&s_priv_data.config, config, sizeof(esp_diag_log_config_t));
     s_priv_data.init = true;
+    return ESP_OK;
+}
+
+esp_err_t esp_diag_log_hook_deinit(void)
+{
+    if (!s_priv_data.init) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    /* stop capturing first, so no log reaches a stale callback */
+    s_priv_data.init = false;
+    s_priv_data.enabled_log_type = 0;
+    /* keep cb_arg, so a log in flight calls the previous callback with its own argument */
+    s_priv_data.config.write_cb = NULL;
     return ESP_OK;
 }
 
