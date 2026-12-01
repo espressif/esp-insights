@@ -368,16 +368,16 @@ TEST_CASE("data store read and release combined", "[data-store][data-store-rtc]"
     init_nvs_flash();
     TEST_ASSERT(rtc_store_init() == ESP_OK);
 
-    /* init_nvs_flash() + rtc_store_init() already reset persistent and
-     * in-RAM state, so no explicit discard is needed here. */
+    /* Only the first init in a boot resets the store, so start from an empty one */
+    TEST_ASSERT(rtc_store_discard_data() == ESP_OK);
 
     uint32_t test_val = 0xABCD1234;
     TEST_ASSERT(rtc_store_critical_data_write(&test_val, sizeof(test_val)) == ESP_OK);
 
-    /* read_and_release reads data and releases buffer-size bytes.
-     * Verify that data is returned successfully. */
+    /* read_and_release releases the bytes it read, not the buffer size */
     int len = rtc_store_critical_data_read_and_release(data, READ_DATA_SIZE);
     TEST_ASSERT(len > 0);
+    TEST_ASSERT_EQUAL(0, rtc_store_critical_data_read(data, READ_DATA_SIZE));
 
     rtc_store_deinit();
     nvs_flash_deinit();

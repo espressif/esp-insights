@@ -130,6 +130,13 @@ typedef struct {
  * To override the transport configuration, please use esp_insights_transport_register()
  * and esp_insights_enable().
  *
+ * @note The node id is set by the first init or enable, and kept until esp_insights_deinit(), because
+ *       the transport uses it. After esp_insights_disable(), a different `node_id` in \p config is
+ *       ignored, with a warning.
+ *
+ * @note After esp_insights_disable(), this only calls esp_insights_enable(). The transport and the
+ *       work queue stay set up until esp_insights_deinit().
+ *
  * @param[in] config Configuration for ESP Insights.
  *
  * @return ESP_OK on success, appropriate error code otherwise
@@ -174,7 +181,11 @@ void esp_insights_transport_unregister(void);
  *
  * Call to this function is asynchronous, it may take some time to send the data.
  *
- * @return ESP_OK on success, appropriate error code otherwise
+ * @return
+ *  - ESP_OK if the send is queued
+ *  - ESP_ERR_INVALID_STATE if Insights is not enabled
+ *  - ESP_FAIL if Wi-Fi is not connected
+ *  - the error of esp_rmaker_work_queue_add_task() otherwise
  */
 esp_err_t esp_insights_send_data(void);
 
@@ -183,6 +194,10 @@ esp_err_t esp_insights_send_data(void);
  *
  * This API is used in conjunction with esp_insights_transport_register()
  * to start Insights with custom transport.
+ *
+ * @note The node id is set by the first init or enable, and kept until esp_insights_deinit(), because
+ *       the transport uses it. After esp_insights_disable(), a different `node_id` in \p config is
+ *       ignored, with a warning.
  *
  * @param[in] config Configuration for ESP Insights.
  *

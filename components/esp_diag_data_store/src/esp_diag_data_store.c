@@ -71,20 +71,6 @@ static void set_diag_store_cbs(void)
     s_priv_data.cbs.discard_data = rtc_store_discard_data;
 }
 
-static void unset_diag_store_cbs(void)
-{
-    s_priv_data.cbs.init = NULL;
-    s_priv_data.cbs.deinit = NULL;
-    s_priv_data.cbs.critical_write = NULL;
-    s_priv_data.cbs.non_critical_write = NULL;
-    s_priv_data.cbs.critical_read = NULL;
-    s_priv_data.cbs.non_critical_read = NULL;
-    s_priv_data.cbs.critical_release = NULL;
-    s_priv_data.cbs.non_critical_release = NULL;
-    s_priv_data.cbs.data_store_crc = NULL;
-    s_priv_data.cbs.discard_data = NULL;
-}
-
 esp_err_t esp_diag_data_store_critical_write(void *data, size_t len)
 {
     CHECK_STORE_INIT(ESP_ERR_INVALID_STATE);
@@ -135,9 +121,12 @@ esp_err_t esp_diag_data_store_init(void)
 void esp_diag_data_store_deinit(void)
 {
     CHECK_STORE_INIT();
-    s_priv_data.cbs.deinit();
-    unset_diag_store_cbs();
+    /* Clear init first. The callbacks stay set, so a caller that already
+     * passed the init check still calls a valid function, which then sees
+     * the backend is deinitialized.
+     */
     s_priv_data.init = false;
+    s_priv_data.cbs.deinit();
 }
 
 uint32_t esp_diag_data_store_get_crc(void)
