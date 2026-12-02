@@ -40,8 +40,6 @@ static const char *TAG = "insights_cmd_resp";
 #define CMD_STORE_SIZE 10
 #define SCRATCH_BUF_SIZE (1 * 1024)
 
-typedef esp_err_t (*esp_insights_cmd_cb_t)(const void *data, size_t data_len, const void *priv);
-
 typedef struct {
     const char *cmd[MAX_CMD_DEPTH];  /* complete path of the command */
     int depth;
@@ -628,6 +626,17 @@ esp_err_t esp_insights_test_cmd_handler()
     resp_len = 0;
     ret = esp_insights_cmd_handler(test_buffer, encoded_sz, &resp_data, &resp_len, NULL, NULL);
     ESP_LOGI(TAG, "response: %s", (char *) resp_data);
+    return ret;
+}
+
+esp_err_t esp_insights_cmd_resp_handle_payload(const void *data, size_t len, const char **resp)
+{
+    void *out = NULL;
+    size_t out_len = 0;
+    esp_err_t ret = esp_insights_cmd_handler(data, len, &out, &out_len, NULL, NULL);
+    if (resp) {
+        *resp = out;
+    }
     return ret;
 }
 

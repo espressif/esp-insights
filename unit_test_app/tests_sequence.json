@@ -18,5 +18,10 @@
         "command": "2",
         "wait_for": "OK",
         "description": "Run stage 2: read_critical_data_in_rtc and wait for completion"
+    },
+    {
+        "command": "[cmd_resp]",
+        "wait_for": " Failures ",
+        "description": "Run the command-response parser tests"
     }
 ]
