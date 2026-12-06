@@ -31,6 +31,10 @@ if(CONFIG_DIAG_ENABLE_WRAP_LOG_FUNCTIONS)
     # wrapping logging APIs here
     if ((NOT CONFIG_LOG_DEFAULT_LEVEL_NONE) AND (NOT CONFIG_DIAG_USE_EXTERNAL_LOG_WRAP))
         list(APPEND WRAP_FUNCTIONS esp_log_write esp_log_writev)
+        # ESP-IDF >= 5.5 routes ESP_LOGx through esp_log(); wrap it too.
+        if("${IDF_VERSION_MAJOR}.${IDF_VERSION_MINOR}" VERSION_GREATER_EQUAL "5.5")
+            list(APPEND WRAP_FUNCTIONS esp_log)
+        endif()
     endif()
 
     if(CONFIG_LIB_BUILDER_COMPILE)
