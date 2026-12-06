@@ -13,6 +13,14 @@
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
 
+#if ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(5, 5, 0)
+#include "esp_attr.h"
+#if ESP_LOG_VERSION == 2
+/* The run-time constrained-environment check esp_log_va() applies before formatting. */
+#include "esp_private/log_util.h"
+#endif
+#endif
+
 /* Available in ESP-IDF >= 5.1 */
 #if CONFIG_IDF_TARGET_ARCH_XTENSA
     #include "esp_cpu_utils.h"
@@ -468,4 +476,65 @@ void __wrap_esp_log_write(esp_log_level_t level,
     esp_log_writev(level, tag, format, list);
     va_end(list);
 }
+
+#if ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(5, 5, 0)
+/* Task-context part of __wrap_esp_log(): captures the line for diagnostics, then prints it.
+ * Lives in flash; only called outside a constrained environment (see the wrapper). Consumes `args`.
+ */
+static void __attribute__((noinline)) esp_diag_log_wrap_task(esp_log_config_t config, const char *tag,
+                                                             const char *format, va_list args)
+{
+    /* binary_mode: `format` is not a printable string. */
+    if (!config.opts.binary_mode) {
+        /* esp_log() accepts a NULL tag (the line is printed without one); diagnostics records an empty tag. */
+        const char *diag_tag = tag ? tag : "";
+        va_list wifi_args;
+        va_list diag_args;
+
+        /* A va_list may only be traversed once: each capture gets its own copy. */
+        va_copy(wifi_args, args);
+        esp_diag_log_writev(config.opts.log_level, diag_tag, format, wifi_args);
+        va_end(wifi_args);
+
+        va_copy(diag_args, args);
+        esp_diag_log_write(config.opts.log_level, diag_tag, format, diag_args);
+        va_end(diag_args);
+    }
+    esp_log_va(config, tag, format, args);
+}
+
+/* Since ESP-IDF v5.5, ESP_LOGx expands to esp_log(), which prints through esp_log_va() in the
+ * same file, so the esp_log_write() and esp_log_writev() wrappers above see only their direct callers.
+ *
+ * Wrapping esp_log() redirects every esp_log() call in the image here, including ESP_DRAM_LOGx and
+ * ESP_EARLY_LOGx (Log V2), which ESP-IDF allows with the flash cache disabled, from an ISR or before
+ * the scheduler starts. ESP-IDF keeps that path in IRAM (CONFIG_LOG_IN_IRAM: esp_log_va(),
+ * esp_log_util_is_constrained(), the printing code), so this entry is in IRAM as well and hands a
+ * constrained call straight to esp_log_va(). Everything else is done by esp_diag_log_wrap_task() in flash.
+ *
+ * The same construct as __wrap_esp_log() in espressif/esp-now:
+ * https://github.com/espressif/esp-now/blob/10fd8f32d89cdfae255d725cb27c73e64b045133/src/debug/src/espnow_log.c#L314-L394
+ */
+void IRAM_ATTR __wrap_esp_log(esp_log_config_t config, const char *tag, const char *format, ...)
+{
+    va_list args;
+    va_start(args, format);
+
+    /* constrained_env is set at compile time by ESP_EARLY_LOGx / ESP_DRAM_LOGx; with Log V2 a plain
+     * ESP_LOGx may also run from an ISR, with the cache disabled or before the scheduler starts,
+     * which esp_log_va() detects at run time with esp_log_util_is_constrained().
+     */
+    bool constrained = config.opts.constrained_env;
+#if ESP_LOG_VERSION == 2
+    constrained = constrained || esp_log_util_is_constrained();
+#endif
+    if (constrained) {
+        esp_log_va(config, tag, format, args);
+    } else {
+        esp_diag_log_wrap_task(config, tag, format, args);
+    }
+
+    va_end(args);
+}
+#endif /* ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(5, 5, 0) */
 #endif // CONFIG_DIAG_USE_EXTERNAL_LOG_WRAP

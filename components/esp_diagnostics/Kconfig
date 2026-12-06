@@ -41,7 +41,8 @@ menu "Diagnostics"
         bool "Enable wrapping of log functions"
         default n
         help
-            This option enables wrapping of esp_log_write and esp_log_writev APIs using `--wrap` gcc option.
+            This option enables wrapping of esp_log_write and esp_log_writev APIs, and on ESP-IDF v5.5 and later
+            the esp_log API, using `--wrap` gcc option.
             Enable this option when direct log access is required.
 
             Note: This option is automatically selected when ESP Insights is enabled.
@@ -128,7 +129,9 @@ menu "Diagnostics"
         bool "Use external log wrapper"
         default n
         help
-            Diagnostics component wraps the esp_log_write and esp_log_writev APIs using `--wrap` gcc option.
+            Diagnostics component wraps the esp_log_write and esp_log_writev APIs, and on ESP-IDF v5.5 and later
+            the esp_log API, using `--wrap` gcc option.
             There can be scenario where another component also wants to wrap the logging functions.
-            In that case, enable this option and use the data ingestion APIs esp_diag_log_write and esp_diag_log_writev.
+            In that case, enable this option and use the data ingestion APIs esp_diag_log_write and esp_diag_log_writev,
+            calling both of them from the wrapper of esp_log as well on ESP-IDF v5.5 and later.
 endmenu

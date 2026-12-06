@@ -1,3 +1,8 @@
+## 08-Dec-2026 (ESP_LOGx Capture ESP-IDF v5.5 Fix)
+
+- esp_diagnostics: Capture `ESP_LOGx` logs on ESP-IDF v5.5 and later. Since v5.5, `ESP_LOGx` prints through `esp_log()`, which the log hook did not wrap, so only direct `esp_log_write()` and `esp_log_writev()` calls were recorded. The hook now also wraps `esp_log()`, as espressif/esp-now does.
+- Bump component version: esp_diagnostics 1.3.5
+
 ## 01-Dec-2026 (Command Response Parser Fix)
 
 - esp_insights: Bound the command path depth in the command-response parser. Entries whose `"n"` path is deeper than the supported depth are rejected and not executed.
