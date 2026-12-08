@@ -5,6 +5,7 @@
  */
 
 #include <stdint.h>
+#include <string.h>
 #include <esp_log.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
@@ -307,6 +308,9 @@ void esp_insights_cbor_encode_meta_nc_hdr(const rtc_store_meta_header_t *hdr)
     cbor_encoder_close_container(&s_diag_data_map, &hdr_map);
 }
 
+/* Encodes a fixed-size char field that may lack a NUL, as in a record read back from RTC memory */
+#define ENCODE_CHAR_FIELD(enc, field) cbor_encode_text_string(enc, field, strnlen(field, sizeof(field)))
+
 static void encode_msg_args(CborEncoder *element, uint8_t *args, uint8_t args_len)
 {
 #ifdef CONFIG_DIAG_LOG_MSG_ARG_FORMAT_TLV
@@ -319,125 +323,70 @@ static void encode_msg_args(CborEncoder *element, uint8_t *args, uint8_t args_le
         cbor_encoder_close_container(element, &arg_list);
         return;
     }
-    while (i < args_len) {
+    /* Records can come from RTC memory after a crash, so check every length */
+    while (args_len - i >= 2) {
         memset(&arg_val, 0, sizeof(arg_val));
         type = args[i++];
         len = args[i++];
+        if (len > args_len - i) {
+            break;  /* runs past the arguments */
+        }
+        if (type != ARG_TYPE_STR && len > sizeof(arg_val)) {
+            break;  /* larger than any argument value */
+        }
+        if (type != ARG_TYPE_STR) {
+            memcpy(&arg_val, args + i, len);
+        }
         switch(type) {
             case ARG_TYPE_CHAR:
             case ARG_TYPE_UCHAR:
-            {
-                cbor_encode_simple_value(&arg_list, args[i]);
+                cbor_encode_simple_value(&arg_list, arg_val.uc);
                 break;
-            }
+            /* cbor_encode_int() takes negative values as they are, so no negation
+             * is needed (negating INT_MIN would overflow)
+             */
             case ARG_TYPE_SHORT:
-            {
-                memcpy(&arg_val.s, args + i, len);
-                if (arg_val.s < 0) {
-                    cbor_encode_negative_int(&arg_list, -arg_val.s);
-                } else {
-                    cbor_encode_int(&arg_list, arg_val.s);
-                }
+                cbor_encode_int(&arg_list, arg_val.s);
                 break;
-            }
             case ARG_TYPE_INT:
-            {
-                memcpy(&arg_val.i, args + i, len);
-                if (arg_val.i < 0) {
-                    cbor_encode_negative_int(&arg_list, -arg_val.i);
-                } else {
-                    cbor_encode_int(&arg_list, arg_val.i);
-                }
+                cbor_encode_int(&arg_list, arg_val.i);
                 break;
-            }
             case ARG_TYPE_L:
-            {
-                memcpy(&arg_val.l, args + i, len);
-                if (arg_val.l < 0) {
-                    cbor_encode_negative_int(&arg_list, -arg_val.l);
-                } else {
-                    cbor_encode_int(&arg_list, arg_val.l);
-                }
+                cbor_encode_int(&arg_list, arg_val.l);
                 break;
-            }
             case ARG_TYPE_LL:
-            {
-                memcpy(&arg_val.ll, args + i, len);
-                if (arg_val.ll < 0) {
-                    cbor_encode_negative_int(&arg_list, -arg_val.ll);
-                } else {
-                    cbor_encode_int(&arg_list, arg_val.ll);
-                }
+                cbor_encode_int(&arg_list, arg_val.ll);
                 break;
-            }
             case ARG_TYPE_PTRDIFF:
-            {
-                memcpy(&arg_val.ptrdiff, args + i, len);
-                if (arg_val.ptrdiff < 0) {
-                    cbor_encode_negative_int(&arg_list, -arg_val.ptrdiff);
-                } else {
-                    cbor_encode_int(&arg_list, arg_val.ptrdiff);
-                }
+                cbor_encode_int(&arg_list, arg_val.ptrdiff);
                 break;
-            }
             case ARG_TYPE_INTMAX:
-            {
-                memcpy(&arg_val.imx, args + i, len);
-                if (arg_val.imx < 0) {
-                    cbor_encode_negative_int(&arg_list, -arg_val.imx);
-                } else {
-                    cbor_encode_int(&arg_list, arg_val.imx);
-                }
+                cbor_encode_int(&arg_list, arg_val.imx);
                 break;
-            }
             case ARG_TYPE_USHORT:
-            {
-                memcpy(&arg_val.us, args + i, len);
                 cbor_encode_uint(&arg_list, arg_val.us);
                 break;
-            }
             case ARG_TYPE_UINT:
-            {
-                memcpy(&arg_val.u, args + i, len);
                 cbor_encode_uint(&arg_list, arg_val.u);
                 break;
-            }
             case ARG_TYPE_UL:
-            {
-                memcpy(&arg_val.ul, args + i, len);
                 cbor_encode_uint(&arg_list, arg_val.ul);
                 break;
-            }
             case ARG_TYPE_ULL:
-            {
-                memcpy(&arg_val.ull, args + i, len);
                 cbor_encode_uint(&arg_list, arg_val.ull);
                 break;
-            }
             case ARG_TYPE_SIZE:
-            {
-                memcpy(&arg_val.sz, args + i, len);
                 cbor_encode_uint(&arg_list, arg_val.sz);
                 break;
-            }
             case ARG_TYPE_UINTMAX:
-            {
-                memcpy(&arg_val.umx, args + i, len);
                 cbor_encode_uint(&arg_list, arg_val.umx);
                 break;
-            }
             case ARG_TYPE_DOUBLE:
-            {
-                memcpy(&arg_val.d, args + i, len);
                 cbor_encode_double(&arg_list, arg_val.d);
                 break;
-            }
             case ARG_TYPE_LDOUBLE:
-            {
-                memcpy(&arg_val.ld, args + i, len);
                 cbor_encode_double(&arg_list, arg_val.ld);
                 break;
-            }
             case ARG_TYPE_STR:
                 cbor_encode_text_string(&arg_list, (char *)(args + i), len);
                 break;
@@ -446,7 +395,8 @@ static void encode_msg_args(CborEncoder *element, uint8_t *args, uint8_t args_le
     }
     cbor_encoder_close_container(element, &arg_list);
 #else
-    cbor_encode_text_stringz(element, (char *)args);
+    /* the string may lack a NUL in a record kept in RTC memory */
+    cbor_encode_text_string(element, (char *)args, args ? strnlen((char *)args, args_len) : 0);
 #endif /* CONFIG_DIAG_LOG_MSG_ARG_FORMAT_TLV */
 }
 
@@ -461,16 +411,21 @@ static void encode_log_element(CborEncoder *list, esp_diag_log_data_t *data)
     cbor_encode_text_stringz(&element, "ts");
     cbor_encode_uint(&element, log->timestamp);
     cbor_encode_text_stringz(&element, "tag");
-    cbor_encode_text_stringz(&element, log->tag);
+    ENCODE_CHAR_FIELD(&element, log->tag);
     cbor_encode_text_stringz(&element, "pc");
     cbor_encode_uint(&element, log->pc);
     cbor_encode_text_stringz(&element, "ro");
     cbor_encode_uint(&element, (uint32_t)log->msg_ptr);
     cbor_encode_text_stringz(&element, "av");
-    encode_msg_args(&element, log->msg_args, log->msg_args_len);
-    if (strlen(log->task_name) > 0) {
+    /* the length byte can be corrupt in a record kept in RTC memory */
+    uint8_t args_len = log->msg_args_len;
+    if (args_len > sizeof(log->msg_args)) {
+        args_len = sizeof(log->msg_args);
+    }
+    encode_msg_args(&element, log->msg_args, args_len);
+    if (log->task_name[0] != '\0') {
         cbor_encode_text_stringz(&element, "task");
-        cbor_encode_text_stringz(&element, log->task_name);
+        ENCODE_CHAR_FIELD(&element, log->task_name);
     }
     cbor_encoder_close_container(list, &element);
 }
@@ -544,14 +499,14 @@ static void encode_str_data_pt(CborEncoder *array, const uint8_t *data)
     CborEncoder key_arr;
     cbor_encoder_create_array(&map, &key_arr, CborIndefiniteLength);
     cbor_encode_text_stringz(&key_arr, temp_path_key);
-    cbor_encode_text_stringz(&key_arr, m_data->tag);
-    cbor_encode_text_stringz(&key_arr, m_data->key);
+    ENCODE_CHAR_FIELD(&key_arr, m_data->tag);
+    ENCODE_CHAR_FIELD(&key_arr, m_data->key);
     cbor_encoder_close_container(&map, &key_arr);
 #else
-    cbor_encode_text_stringz(&map, m_data->key);
+    ENCODE_CHAR_FIELD(&map, m_data->key);
 #endif
     cbor_encode_text_stringz(&map, "v");
-    cbor_encode_text_stringz(&map, m_data->value.str);
+    ENCODE_CHAR_FIELD(&map, m_data->value.str);
     cbor_encode_text_stringz(&map, "t");
     cbor_encode_uint(&map, m_data->ts);
 
@@ -572,11 +527,11 @@ static void encode_data_pt(CborEncoder *array, const uint8_t *data)
     CborEncoder key_arr;
     cbor_encoder_create_array(&map, &key_arr, CborIndefiniteLength);
     cbor_encode_text_stringz(&key_arr, temp_path_key);
-    cbor_encode_text_stringz(&key_arr, m_data->tag);
-    cbor_encode_text_stringz(&key_arr, m_data->key);
+    ENCODE_CHAR_FIELD(&key_arr, m_data->tag);
+    ENCODE_CHAR_FIELD(&key_arr, m_data->key);
     cbor_encoder_close_container(&map, &key_arr);
 #else
-    cbor_encode_text_stringz(&map, m_data->key);
+    ENCODE_CHAR_FIELD(&map, m_data->key);
 #endif
     cbor_encode_text_stringz(&map, "v");
     switch (m_data->data_type) {
