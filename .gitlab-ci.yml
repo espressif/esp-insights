@@ -1,6 +1,10 @@
 workflow:
   rules:
     - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+    # A push to a branch with an open MR runs only the MR pipeline. The branch
+    # pipeline can still be started by hand ("Run pipeline", source "web").
+    - if: $CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH && $CI_OPEN_MERGE_REQUESTS
+      when: never
     - if: $CI_COMMIT_BRANCH
 
 stages:
