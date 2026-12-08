@@ -61,3 +61,29 @@ void esp_insights_report_config_update(void);
  * @return node_id
  */
 const char *esp_insights_get_node_id(void);
+
+#ifdef CONFIG_ESP_INSIGHTS_CMD_RESP_ENABLED
+typedef esp_err_t (*esp_insights_cmd_cb_t)(const void *data, size_t data_len, const void *priv);
+
+/**
+ * @brief Register a command-response command
+ *
+ * @param[in] cb        Called when a config entry with this path is received
+ * @param[in] prv_data  Passed to cb
+ * @param[in] cmd_depth Number of path elements that follow (1 to 10)
+ *
+ * @return ESP_OK on success, ESP_ERR_INVALID_ARG on a bad depth, ESP_ERR_NO_MEM if the store is full
+ */
+esp_err_t esp_insights_cmd_resp_register_cmd(esp_insights_cmd_cb_t cb, void *prv_data, int cmd_depth, ...);
+
+/**
+ * @brief Run the command-response handler on a raw CBOR payload (used by the unit tests)
+ *
+ * @param[in]  data Payload
+ * @param[in]  len  Payload length
+ * @param[out] resp Response JSON string (static buffer), may be NULL
+ *
+ * @return ESP_OK if the payload was parsed, otherwise an error
+ */
+esp_err_t esp_insights_cmd_resp_handle_payload(const void *data, size_t len, const char **resp);
+#endif /* CONFIG_ESP_INSIGHTS_CMD_RESP_ENABLED */

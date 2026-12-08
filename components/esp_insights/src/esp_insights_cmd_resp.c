@@ -40,8 +40,6 @@ static const char *TAG = "insights_cmd_resp";
 #define CMD_STORE_SIZE 10
 #define SCRATCH_BUF_SIZE (1 * 1024)
 
-typedef esp_err_t (*esp_insights_cmd_cb_t)(const void *data, size_t data_len, const void *priv);
-
 typedef struct {
     const char *cmd[MAX_CMD_DEPTH];  /* complete path of the command */
     int depth;
@@ -108,6 +106,15 @@ esp_err_t esp_insights_cmd_resp_register_cmd(esp_insights_cmd_cb_t cb, void *prv
 {
     int idx = s_cmd_resp_data.cmd_cnt;
 
+    if (cmd_depth <= 0 || cmd_depth > MAX_CMD_DEPTH) {
+        ESP_LOGE(TAG, "Invalid command depth %d (max %d)", cmd_depth, MAX_CMD_DEPTH);
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (idx >= CMD_STORE_SIZE) {
+        ESP_LOGE(TAG, "Command store full, cannot register more than %d commands", CMD_STORE_SIZE);
+        return ESP_ERR_NO_MEM;
+    }
+
     va_list valist;
     va_start(valist, cmd_depth);
     for (int i = 0; i < cmd_depth; i++) {
@@ -160,6 +167,11 @@ static void insights_cmd_parser_clear_cmd_tree(char *cmd_tree[])
 
 static void insights_cmd_parser_add_cmd_to_tree(char * cmd_tree[], char *cmd, int pos)
 {
+    if (pos < 0 || pos >= MAX_CMD_DEPTH) {
+        ESP_LOGE(TAG, "Command path position %d out of range", pos);
+        free(cmd);
+        return;
+    }
     ESP_LOGV(TAG, "Adding %s to command path\n", cmd);
     /* free depth already consumed */
     for (int i = pos; i < MAX_CMD_DEPTH; i++) {
@@ -270,6 +282,13 @@ esp_err_t check_top_fields_from_cbor(const uint8_t *cbor_data, size_t cbor_data_
                 ESP_LOGE(TAG, "CBOR value advance failed: %d", err);
                 return ESP_FAIL;
             }
+        } else {
+            /* skip a non-string key; its value is skipped below */
+            err = cbor_value_advance(&value);
+            if (err != CborNoError) {
+                ESP_LOGE(TAG, "CBOR value advance failed: %d", err);
+                return ESP_FAIL;
+            }
         }
 
         /* advance the value */
@@ -285,101 +304,173 @@ esp_err_t check_top_fields_from_cbor(const uint8_t *cbor_data, size_t cbor_data_
 }
 
 /**
- * @brief Get next config entry from data
+ * @brief Read the "n" (command path) array into cmd_tree
  *
+ * @return ESP_OK on success,
+ *         ESP_ERR_INVALID_ARG if the path is invalid (the array was still read to its end),
+ *         ESP_FAIL on a decode error (iterators are out of sync, see esp_insights_cmd_resp_parse_one_entry)
+ */
+static esp_err_t insights_cmd_parser_read_cmd_path(cbor_parse_ctx_t *ctx, char *cmd_tree[], int *cmd_depth)
+{
+    esp_err_t ret = ESP_OK;
+
+    if (esp_insights_cbor_decode_get_value_type(ctx) != CborArrayType) {
+        ESP_LOGE(TAG, "A config name must be of array type");
+        return esp_insights_cbor_decoder_advance(ctx) == ESP_OK ? ESP_ERR_INVALID_ARG : ESP_FAIL;
+    }
+    if (esp_insights_cbor_decoder_enter_container(ctx) != ESP_OK) {
+        /* empty array: the iterator was not moved into it, so skip it */
+        ESP_LOGE(TAG, "Empty command path");
+        return esp_insights_cbor_decoder_advance(ctx) == ESP_OK ? ESP_ERR_INVALID_ARG : ESP_FAIL;
+    }
+    while (!esp_insights_cbor_decoder_at_end(ctx)) {
+        CborValue *it = &ctx->it[ctx->curr_itr];
+        if (!cbor_value_is_text_string(it)) {
+            ESP_LOGE(TAG, "Invalid entry in command path");
+            ret = ESP_ERR_INVALID_ARG;
+            if (esp_insights_cbor_decoder_advance(ctx) != ESP_OK) {
+                return ESP_FAIL;
+            }
+            continue;
+        }
+        char *buffer = esp_insights_cbor_decoder_get_string(it);
+        if (!buffer) {
+            return ESP_FAIL; /* decode error or out of memory */
+        }
+        if (*cmd_depth >= MAX_CMD_DEPTH) {
+            /* consume remaining elements so the container can be exited cleanly */
+            if (ret == ESP_OK) {
+                ESP_LOGE(TAG, "Command path deeper than %d, ignoring the entry", MAX_CMD_DEPTH);
+            }
+            free(buffer);
+            ret = ESP_ERR_INVALID_ARG;
+            continue;
+        }
+        insights_cmd_parser_add_cmd_to_tree(cmd_tree, buffer, *cmd_depth);
+        ++(*cmd_depth);
+    }
+
+    insights_cmd_parser_print_cmd_tree((const char **) cmd_tree, *cmd_depth);
+    if (esp_insights_cbor_decoder_exit_container(ctx) != ESP_OK) {
+        return ESP_FAIL;
+    }
+    return ret;
+}
+
+/**
+ * @brief Parse one config entry (the map the iterator is in) and execute its command
+ *
+ * @return ESP_OK if the entry was valid (and its command, if registered, executed),
+ *         ESP_ERR_INVALID_ARG if the entry was ignored as invalid (the map was still read to its end),
+ *         ESP_FAIL on a decode error. The iterator is then mid-container, and leaving the
+ *         container would trip tinycbor's assert, so the caller must stop parsing.
  */
 static esp_err_t esp_insights_cmd_resp_parse_one_entry(cbor_parse_ctx_t *ctx)
 {
-    char *tmp_str = NULL;
+    char *key = NULL;
     int cmd_depth = 0;
     bool cmd_value_b;
     esp_err_t ret = ESP_OK;
+    esp_err_t err;
     char *cmd_tree[MAX_CMD_DEPTH] = {0, };
 
     /* parse till we are at the end */
     while (!esp_insights_cbor_decoder_at_end(ctx)) {
-        CborType type = esp_insights_cbor_decode_get_value_type(ctx);
         CborValue *it = &ctx->it[ctx->curr_itr];
-        switch (type)
-        {
-        case CborTextStringType:
-            tmp_str = esp_insights_cbor_decoder_get_string(it);
-            if (!tmp_str) {
-                return ESP_FAIL;
+        if (!cbor_value_is_text_string(it)) {
+            /* skip a non-string key together with its value */
+            if (esp_insights_cbor_decoder_advance(ctx) != ESP_OK ||
+                esp_insights_cbor_decoder_advance(ctx) != ESP_OK) {
+                goto decode_err;
             }
-            ESP_LOGI(TAG, "found \"%s\"", tmp_str);
-            if (strcmp(tmp_str, "n") == 0) {
-                CborType _type = esp_insights_cbor_decode_get_value_type(ctx);
-                if (_type == CborArrayType) {
-                    if (esp_insights_cbor_decoder_enter_container(ctx) == ESP_OK) {
-                        while(!esp_insights_cbor_decoder_at_end(ctx)) {
-                            char *buffer = esp_insights_cbor_decoder_get_string(&ctx->it[ctx->curr_itr]);
-                            if (!buffer) {
-                                ESP_LOGE(TAG, "Invalid entry");
-                                break;
-                            }
-                            insights_cmd_parser_add_cmd_to_tree(cmd_tree, buffer, cmd_depth);
-                            ++cmd_depth;
-                        }
-
-                        insights_cmd_parser_print_cmd_tree((const char **) cmd_tree, cmd_depth);
-                        esp_insights_cbor_decoder_exit_container(ctx);
-                    }
-                } else {
-                    ESP_LOGE(TAG, "A config name must be of array type");
-                }
-            } else if (strcmp(tmp_str, "v") == 0) {
-                /* decide the type of the value first and then fetch it (bool for now) */
-                esp_diag_data_type_t type = ESP_DIAG_DATA_TYPE_BOOL;
-                /* get the value in val */
-                switch (type)
-                {
-                case ESP_DIAG_DATA_TYPE_BOOL:
+            continue;
+        }
+        key = esp_insights_cbor_decoder_get_string(it); /* also moves the iterator to the value */
+        if (!key) {
+            goto decode_err;
+        }
+        ESP_LOGI(TAG, "found \"%s\"", key);
+        if (strcmp(key, "n") == 0) {
+            err = insights_cmd_parser_read_cmd_path(ctx, cmd_tree, &cmd_depth);
+        } else {
+            if (strcmp(key, "v") == 0) {
+                /* only bool values for now */
+                if (cbor_value_is_boolean(it)) {
                     cbor_value_get_boolean(it, &cmd_value_b);
-                    break;
-                default:
-                    break;
+                } else {
+                    ESP_LOGW(TAG, "Ignoring command value of type %d", cbor_value_get_type(it));
                 }
-                cbor_value_advance_fixed(it);
-            } else {
-                esp_insights_cbor_decoder_advance(ctx);
             }
-
-            if (tmp_str) {
-                free(tmp_str);
-                tmp_str = NULL;
-            }
-            break;
-
-        default:
-            esp_insights_cbor_decoder_advance(ctx);
-            break;
+            err = esp_insights_cbor_decoder_advance(ctx);
+        }
+        free(key);
+        key = NULL;
+        if (err == ESP_FAIL) {
+            goto decode_err;
+        }
+        if (err != ESP_OK) {
+            ret = err;
         }
     }
 
-    insights_cmd_resp_search_execute_cmd_store(cmd_tree, cmd_depth);
+    if (ret == ESP_OK) {
+        insights_cmd_resp_search_execute_cmd_store(cmd_tree, cmd_depth);
+    }
     insights_cmd_parser_clear_cmd_tree(cmd_tree);
-
     return ret;
+
+decode_err:
+    ESP_LOGE(TAG, "Failed to decode config entry");
+    insights_cmd_parser_clear_cmd_tree(cmd_tree);
+    return ESP_FAIL;
 }
 
+/**
+ * @brief Parse the `config` array and execute its entries
+ *
+ * @return ESP_OK if the array was parsed (invalid entries are skipped), ESP_FAIL on a decode error.
+ *         On ESP_FAIL the containers are not left; the caller must only free the context.
+ */
 static esp_err_t esp_insights_cmd_resp_parse_execute(cbor_parse_ctx_t *ctx)
 {
-    esp_insights_cbor_decoder_enter_container(ctx);
+    esp_err_t ret = ESP_OK;
     int cmd_cnt = 0;
+
+    if (esp_insights_cbor_decode_get_value_type(ctx) != CborArrayType) {
+        ESP_LOGE(TAG, "`%s` must be an array", INS_CONF_STR);
+        return ESP_FAIL;
+    }
+    if (esp_insights_cbor_decoder_enter_container(ctx) != ESP_OK) {
+        ESP_LOGI(TAG, "No commands to execute");
+        return ESP_OK;
+    }
     /* iterate till we are done with current container */
     while (!esp_insights_cbor_decoder_at_end(ctx)) {
-        esp_insights_cbor_decoder_enter_container(ctx);
-        esp_insights_cmd_resp_parse_one_entry(ctx);
-        esp_insights_cbor_decoder_exit_container(ctx);
+        if (esp_insights_cbor_decode_get_value_type(ctx) != CborMapType ||
+            esp_insights_cbor_decoder_enter_container(ctx) != ESP_OK) {
+            /* not a map, or an empty one: the iterator was not moved into it, so skip it */
+            ESP_LOGE(TAG, "Skipping invalid config entry");
+            if (esp_insights_cbor_decoder_advance(ctx) != ESP_OK) {
+                ret = ESP_FAIL;
+                break;
+            }
+            continue;
+        }
+        if (esp_insights_cmd_resp_parse_one_entry(ctx) == ESP_FAIL ||
+            esp_insights_cbor_decoder_exit_container(ctx) != ESP_OK) {
+            ret = ESP_FAIL;
+            break;
+        }
         cmd_cnt++;
+    }
+    if (ret == ESP_OK) {
+        ret = esp_insights_cbor_decoder_exit_container(ctx);
     }
     if (cmd_cnt) {
         esp_insights_report_config_update();
     }
-    esp_insights_cbor_decoder_exit_container(ctx);
     ESP_LOGI(TAG, "parsed and executed %d commands", cmd_cnt);
-    return ESP_OK;
+    return ret;
 }
 
 static esp_err_t esp_insights_cmd_resp_iterate_to_cmds_array(cbor_parse_ctx_t *ctx)
@@ -451,7 +542,9 @@ static esp_err_t esp_insights_cmd_handler(const void *in_data, size_t in_len, vo
     if (cbor_ctx) {
         ret = esp_insights_cmd_resp_iterate_to_cmds_array(cbor_ctx);
         if (ret == ESP_OK) {
-            esp_insights_cmd_resp_parse_execute(cbor_ctx); /* it is okay if this is empty */
+            ret = esp_insights_cmd_resp_parse_execute(cbor_ctx); /* it is okay if this is empty */
+        }
+        if (ret == ESP_OK) {
             snprintf(resp_data, sizeof(resp_data), "{\"status\":\"success\"}");
         } else {
             snprintf(resp_data, sizeof(resp_data), "{\"status\":\"payload error\"}");
@@ -533,6 +626,17 @@ esp_err_t esp_insights_test_cmd_handler()
     resp_len = 0;
     ret = esp_insights_cmd_handler(test_buffer, encoded_sz, &resp_data, &resp_len, NULL, NULL);
     ESP_LOGI(TAG, "response: %s", (char *) resp_data);
+    return ret;
+}
+
+esp_err_t esp_insights_cmd_resp_handle_payload(const void *data, size_t len, const char **resp)
+{
+    void *out = NULL;
+    size_t out_len = 0;
+    esp_err_t ret = esp_insights_cmd_handler(data, len, &out, &out_len, NULL, NULL);
+    if (resp) {
+        *resp = out;
+    }
     return ret;
 }
 
