@@ -249,6 +249,9 @@ esp_err_t esp_insights_test_cmd_handler();
  * enabling the same. In cases where, only esp_insights_enable is called, e.g.,
  * ESP Rainmaker's app_insights module, user needs to call this API, before or
  * after \ref esp_insights_enable
+ *
+ * @return ESP_OK on success, ESP_ERR_NOT_SUPPORTED if CONFIG_ESP_INSIGHTS_CMD_RESP_ENABLED is not set,
+ *         or another error code on failure.
  */
 esp_err_t esp_insights_cmd_resp_enable(void);
 

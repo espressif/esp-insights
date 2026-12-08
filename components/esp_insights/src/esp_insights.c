@@ -1125,9 +1125,13 @@ esp_err_t esp_insights_init(esp_insights_config_t *config)
 
     s_insights_data.init_done = true;
 
-    err = esp_insights_cmd_resp_init() || esp_insights_cmd_resp_enable();
-    if (err != ESP_OK) { /* device can keep working nevertheless */
-        ESP_LOGE(TAG, "Failed to enable insights_cmd_resp");
+    err = esp_insights_cmd_resp_init();
+    if (err == ESP_OK) {
+        err = esp_insights_cmd_resp_enable();
+    }
+    /* ESP_ERR_NOT_SUPPORTED: command-response is not built in */
+    if (err != ESP_OK && err != ESP_ERR_NOT_SUPPORTED) { /* device can keep working nevertheless */
+        ESP_LOGE(TAG, "Failed to enable insights_cmd_resp: %s", esp_err_to_name(err));
     }
     return ESP_OK;
 init_err:
