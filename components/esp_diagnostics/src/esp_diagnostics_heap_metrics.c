@@ -133,8 +133,15 @@ esp_err_t esp_diag_heap_metrics_init(void)
     if (s_priv_data.init) {
         return ESP_ERR_INVALID_STATE;
     }
+    s_priv_data.handle = xTimerCreate("heap_metrics", SEC2TICKS(DEFAULT_POLLING_INTERVAL),
+                                      pdTRUE, NULL, heap_timer_cb);
+    if (!s_priv_data.handle) {
+        return ESP_ERR_NO_MEM;
+    }
     esp_err_t err = heap_caps_register_failed_alloc_callback(alloc_failed_hook);
     if (err != ESP_OK) {
+        xTimerDelete(s_priv_data.handle, portMAX_DELAY);
+        s_priv_data.handle = NULL;
         return err;
     }
     esp_diag_metrics_register(METRICS_TAG, KEY_ALLOC_FAIL, "Malloc fail", METRICS_TAG, ESP_DIAG_DATA_TYPE_UINT);
@@ -171,11 +178,7 @@ esp_err_t esp_diag_heap_metrics_init(void)
     esp_diag_metrics_add_unit(KEY_LFB, METRICS_UNIT);
     esp_diag_metrics_add_unit(KEY_MIN_FREE, METRICS_UNIT);
 #endif
-    s_priv_data.handle = xTimerCreate("heap_metrics", SEC2TICKS(DEFAULT_POLLING_INTERVAL),
-                                      pdTRUE, NULL, heap_timer_cb);
-    if (s_priv_data.handle) {
-        xTimerStart(s_priv_data.handle, 0);
-    }
+    xTimerStart(s_priv_data.handle, 0);
     s_priv_data.init = true;
 
     // Dump metrics for the first time
@@ -189,10 +192,8 @@ esp_err_t esp_diag_heap_metrics_deinit(void)
     if (!s_priv_data.init) {
         return ESP_ERR_INVALID_STATE;
     }
-    /* Try to delete timer with 10 ticks wait time */
-    if (xTimerDelete(s_priv_data.handle, 10) == pdFALSE) {
-        ESP_LOGW(LOG_TAG, "Failed to delete heap metric timer");
-    }
+    /* Wait until the delete is queued: dropping the handle would leave the timer running */
+    xTimerDelete(s_priv_data.handle, portMAX_DELAY);
 #ifdef CONFIG_ESP_INSIGHTS_META_VERSION_10
     esp_diag_metrics_unregister(KEY_ALLOC_FAIL);
 #ifdef CONFIG_ESP32_SPIRAM_SUPPORT
