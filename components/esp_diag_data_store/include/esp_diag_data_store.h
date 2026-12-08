@@ -22,13 +22,20 @@ ESP_EVENT_DECLARE_BASE(ESP_DIAG_DATA_STORE_EVENT);
 /**
  * @brief Data store events
  *
- * Diagnostics data store emits following events using default event loop,
- * every event has event data of type \ref esp_diag_data_store_event_data_t
+ * Diagnostics data store emits following events using default event loop.
  */
 typedef enum {
+    /** A critical write failed for lack of space. The event data is the data that was not written. */
     ESP_DIAG_DATA_STORE_EVENT_CRITICAL_DATA_WRITE_FAIL,
+    /** Reserved: the store does not post it */
     ESP_DIAG_DATA_STORE_EVENT_NON_CRITICAL_DATA_WRITE_FAIL,
+    /** Free critical space is below the reporting watermark. Posted once, then armed again by each
+     *  release or discard: while the space stays low, the next write posts it once more. It is also
+     *  posted on every critical write that fails for lack of space, and again if the post itself
+     *  failed. No event data. */
     ESP_DIAG_DATA_STORE_EVENT_CRITICAL_DATA_LOW_MEM,
+    /** Free non-critical space is below the reporting watermark. Posted once, then armed again by
+     *  each release or discard, or when the post itself failed. No event data. */
     ESP_DIAG_DATA_STORE_EVENT_NON_CRITICAL_DATA_LOW_MEM,
 } esp_diag_data_store_events_t;
 

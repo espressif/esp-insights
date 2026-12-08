@@ -111,6 +111,8 @@ typedef struct {
     SemaphoreHandle_t lock;     // critical lock
     data_store_t *store;        // pointer to rtc data store
     size_t wrap_cnt;            // keep track of no. of times wrapping happened
+    size_t low_mem_watermark;   // free space below which LOW_MEM is posted
+    bool low_mem_reported;      // LOW_MEM posted, and free space has not recovered since
 } rbuf_data_t;
 
 typedef struct {
@@ -252,6 +254,38 @@ static size_t rtc_store_write(rbuf_data_t *rbuf_data, void *data, size_t len)
     return rtc_store_write_at_offset(rbuf_data, data, len, 0);
 }
 
+/* Returns true once while free space is below the watermark. A release arms it
+ * again, so each drain is followed by one more event while the store stays low.
+ * Must be called with the buffer lock held.
+ */
+static bool low_mem_report_due(rbuf_data_t *rbuf_data, size_t curr_free)
+{
+    if (curr_free >= rbuf_data->low_mem_watermark) {
+        rbuf_data->low_mem_reported = false;
+        return false;
+    }
+    if (rbuf_data->low_mem_reported) {
+        return false;
+    }
+    rbuf_data->low_mem_reported = true;
+    return true;
+}
+
+/* Posts LOW_MEM. If the post fails, as when the event queue is full, the event
+ * is armed again, so the next write below the watermark posts it again.
+ * The writers do not block on the lock, so neither does this. If the lock is
+ * busy, the next release arms the event.
+ */
+static void low_mem_post(rbuf_data_t *rbuf_data, int32_t event_id)
+{
+    if (esp_event_post(ESP_DIAG_DATA_STORE_EVENT, event_id, NULL, 0, 0) != ESP_OK) {
+        if (xSemaphoreTake(rbuf_data->lock, 0) == pdTRUE) {
+            rbuf_data->low_mem_reported = false;
+            xSemaphoreGive(rbuf_data->lock);
+        }
+    }
+}
+
 esp_err_t rtc_store_critical_data_write(void *data, size_t len)
 {
     esp_err_t ret = ESP_OK;
@@ -274,11 +308,9 @@ esp_err_t rtc_store_critical_data_write(void *data, size_t len)
 
     size_t curr_free = data_store_get_free(s_priv_data.critical.store);
     // size_t free_at_end = data_store_get_free_at_end(s_priv_data.critical.store);
-    // If no space available... Raise write fail event
     if (curr_free < len_real) {
-        esp_event_post(ESP_DIAG_DATA_STORE_EVENT, ESP_DIAG_DATA_STORE_EVENT_CRITICAL_DATA_WRITE_FAIL, data, len_real, 0);
 #if RTC_STORE_DBG_PRINTS
-        printf("%s, curr_free %d, req_free %d\n", TAG, curr_free, len_real);
+        printf("%s, curr_free %zu, req_free %zu\n", TAG, curr_free, len_real);
 #endif
         ret = ESP_ERR_NO_MEM;
     } else { // we have enough space of (len + 1)
@@ -287,10 +319,18 @@ esp_err_t rtc_store_critical_data_write(void *data, size_t len)
         rtc_store_write_complete(&s_priv_data.critical, len + 1);
         curr_free = data_store_get_free(s_priv_data.critical.store);
     }
+    bool post_low_mem = low_mem_report_due(&s_priv_data.critical, curr_free);
     xSemaphoreGive(s_priv_data.critical.lock);
 
-    if (curr_free < DIAG_CRITICAL_DATA_REPORTING_WATERMARK) {
-        esp_event_post(ESP_DIAG_DATA_STORE_EVENT, ESP_DIAG_DATA_STORE_EVENT_CRITICAL_DATA_LOW_MEM, NULL, 0, 0);
+    /* Post events without the lock held: posting allocates and copies */
+    if (ret == ESP_ERR_NO_MEM) {
+        // No space available, raise write fail event with the caller's data
+        esp_event_post(ESP_DIAG_DATA_STORE_EVENT, ESP_DIAG_DATA_STORE_EVENT_CRITICAL_DATA_WRITE_FAIL, data, len, 0);
+        /* Critical data is being dropped: post LOW_MEM again, in case the consumer missed it */
+        post_low_mem = true;
+    }
+    if (post_low_mem) {
+        low_mem_post(&s_priv_data.critical, ESP_DIAG_DATA_STORE_EVENT_CRITICAL_DATA_LOW_MEM);
     }
     return ret;
 }
@@ -337,8 +377,11 @@ esp_err_t rtc_store_non_critical_data_write(const char *dg, void *data, size_t l
 #else // just check if we have enough space to write the item
     curr_free = data_store_get_free(s_priv_data.non_critical.store);
     if (curr_free < req_free) {
+        bool post_low_mem = low_mem_report_due(&s_priv_data.non_critical, curr_free);
         xSemaphoreGive(s_priv_data.non_critical.lock);
-        esp_event_post(ESP_DIAG_DATA_STORE_EVENT, ESP_DIAG_DATA_STORE_EVENT_NON_CRITICAL_DATA_LOW_MEM, NULL, 0, 0);
+        if (post_low_mem) {
+            low_mem_post(&s_priv_data.non_critical, ESP_DIAG_DATA_STORE_EVENT_NON_CRITICAL_DATA_LOW_MEM);
+        }
         return ESP_ERR_NO_MEM;
     }
 #endif
@@ -352,11 +395,12 @@ esp_err_t rtc_store_non_critical_data_write(const char *dg, void *data, size_t l
     rtc_store_write_complete(&s_priv_data.non_critical, req_free);
 
     curr_free = data_store_get_free(s_priv_data.non_critical.store);
+    bool post_low_mem = low_mem_report_due(&s_priv_data.non_critical, curr_free);
     xSemaphoreGive(s_priv_data.non_critical.lock);
 
     // Post low memory event even if data overwrite is enabled.
-    if (curr_free < DIAG_NON_CRITICAL_DATA_REPORTING_WATERMARK) {
-        esp_event_post(ESP_DIAG_DATA_STORE_EVENT, ESP_DIAG_DATA_STORE_EVENT_NON_CRITICAL_DATA_LOW_MEM, NULL, 0, 0);
+    if (post_low_mem) {
+        low_mem_post(&s_priv_data.non_critical, ESP_DIAG_DATA_STORE_EVENT_NON_CRITICAL_DATA_LOW_MEM);
     }
     return ESP_OK;
 }
@@ -408,6 +452,10 @@ static esp_err_t rtc_store_data_release(rbuf_data_t *rbuf_data, size_t size)
         return ESP_FAIL;
     }
     rtc_store_read_complete(rbuf_data, size);
+    /* Arm LOW_MEM again. While the store stays below the watermark, the next
+     * write posts it, so the consumer drains again.
+     */
+    rbuf_data->low_mem_reported = false;
     xSemaphoreGive(rbuf_data->lock);
     return ESP_OK;
 }
@@ -557,17 +605,20 @@ static esp_err_t rtc_store_meta_hdr_init()
         printf("%s: Error (%s) opening NVS handle!\n", TAG, esp_err_to_name(err));
         goto skip_nvs_read_write;
     }
-    err = nvs_get_u8(nvs_handle, "gen_id", &gen_id) ||
-            nvs_get_u8(nvs_handle, "boot_cnt", &boot_cnt);
-
-    boot_cnt += 1;
-
-    if (err != ESP_OK) { // gen_id not found in NVS, hard reset case
+    err = nvs_get_u8(nvs_handle, "gen_id", &gen_id);
+    if (err == ESP_OK) {
+        if (nvs_get_u8(nvs_handle, "boot_cnt", &boot_cnt) != ESP_OK) {
+            boot_cnt = 0;
+        }
+        boot_cnt += 1;
+    } else { // gen_id not found in NVS, hard reset case
         gen_id = esp_random();
         boot_cnt = 0;
         nvs_set_u8(nvs_handle, "gen_id", gen_id);
     }
     nvs_set_u8(nvs_handle, "boot_cnt", boot_cnt);
+    nvs_commit(nvs_handle);
+    nvs_close(nvs_handle);
 skip_nvs_read_write:
 
     s_rtc_store.meta_hdr_idx = (s_rtc_store.meta_hdr_idx + 1) % RTC_STORE_MAX_META_RECORDS;
@@ -593,11 +644,14 @@ esp_err_t rtc_store_discard_data(void)
         ESP_LOGW(TAG, "RTC Store not initialized yet. Cannot discard data.");
         return ESP_ERR_INVALID_STATE;
     }
+    /* The stores are empty now, so LOW_MEM is armed again */
     xSemaphoreTake(s_priv_data.critical.lock, portMAX_DELAY);
     s_rtc_store.critical.store.info.value = 0;
+    s_priv_data.critical.low_mem_reported = false;
     xSemaphoreGive(s_priv_data.critical.lock);
     xSemaphoreTake(s_priv_data.non_critical.lock, portMAX_DELAY);
     s_rtc_store.non_critical.store.info.value = 0;
+    s_priv_data.non_critical.low_mem_reported = false;
     xSemaphoreGive(s_priv_data.non_critical.lock);
     return ESP_OK;
 }
@@ -657,6 +711,10 @@ esp_err_t rtc_store_init(void)
     }
     rtc_store_meta_hdr_init();
 
+    s_priv_data.critical.low_mem_watermark = DIAG_CRITICAL_DATA_REPORTING_WATERMARK;
+    s_priv_data.critical.low_mem_reported = false;
+    s_priv_data.non_critical.low_mem_watermark = DIAG_NON_CRITICAL_DATA_REPORTING_WATERMARK;
+    s_priv_data.non_critical.low_mem_reported = false;
     s_priv_data.init = true;
     return ESP_OK;
 }

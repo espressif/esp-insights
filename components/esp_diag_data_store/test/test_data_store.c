@@ -13,6 +13,8 @@
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
 #include <esp_random.h>
+#include <esp_event.h>
+#include <esp_diag_data_store.h>
 
 #if CONFIG_APP_TEST_DATA_STORE
 
@@ -85,6 +87,82 @@ static void init_nvs_flash(void)
 #endif
     esp_err_t err = nvs_flash_init();
     TEST_ASSERT(err == ESP_OK);
+}
+
+static int s_low_mem_events;
+
+static void low_mem_handler(void *arg, esp_event_base_t base, int32_t id, void *data)
+{
+    if (id == ESP_DIAG_DATA_STORE_EVENT_CRITICAL_DATA_LOW_MEM) {
+        s_low_mem_events++;
+    }
+}
+
+/* Writes records until free space is below the watermark, plus `extra` more */
+static void fill_past_watermark(int extra)
+{
+    test_data_t rec = { .alphabet = 'w', .len = sizeof(rec.buf) };
+    memset(rec.buf, 'w', sizeof(rec.buf));
+    /* records are sizeof(rec) + 1 meta byte; the watermark is at most 90% full */
+    int needed = (CRITICAL_DATA_SIZE * 9) / (10 * (sizeof(rec) + 1)) + 1 + extra;
+    for (int i = 0; i < needed; i++) {
+        if (rtc_store_critical_data_write(&rec, sizeof(rec)) != ESP_OK) {
+            break;  /* full: further writes fail, which must not post LOW_MEM again either */
+        }
+    }
+}
+
+TEST_CASE("data store low memory event is posted once per crossing", "[data-store][data-store-rtc]")
+{
+    esp_err_t err = esp_event_loop_create_default();
+    TEST_ASSERT(err == ESP_OK || err == ESP_ERR_INVALID_STATE);
+    TEST_ASSERT(esp_event_handler_register(ESP_DIAG_DATA_STORE_EVENT, ESP_EVENT_ANY_ID, low_mem_handler, NULL) == ESP_OK);
+    init_nvs_flash();
+    TEST_ASSERT(rtc_store_init() == ESP_OK);
+    TEST_ASSERT(rtc_store_discard_data() == ESP_OK);
+    s_low_mem_events = 0;
+
+    /* cross the watermark without filling the store: one event */
+    fill_past_watermark(0);
+    vTaskDelay(pdMS_TO_TICKS(100));     /* let the event task deliver */
+    TEST_ASSERT_EQUAL(1, s_low_mem_events);
+
+    /* more writes below the watermark that still fit: no more events */
+    test_data_t rec = { .alphabet = 'w', .len = sizeof(rec.buf) };
+    memset(rec.buf, 'w', sizeof(rec.buf));
+    int fails = 0;
+    for (int i = 0; i < 64 && fails < 2; i++) {
+        if (rtc_store_critical_data_write(&rec, sizeof(rec)) != ESP_OK) {
+            fails++;    /* full: each failed write posts the event again */
+        }
+    }
+    vTaskDelay(pdMS_TO_TICKS(100));
+    TEST_ASSERT_EQUAL(2, fails);
+    TEST_ASSERT_EQUAL(1 + fails, s_low_mem_events);
+
+    /* a drain that leaves the store below the watermark arms the event:
+     * the next write posts it once, so the consumer drains again */
+    TEST_ASSERT(rtc_store_critical_data_release(2 * (sizeof(rec) + 1)) == ESP_OK);
+    int before_drain = s_low_mem_events;
+    TEST_ASSERT(rtc_store_critical_data_write(&rec, sizeof(rec)) == ESP_OK);
+    TEST_ASSERT(rtc_store_critical_data_write(&rec, sizeof(rec)) == ESP_OK);
+    vTaskDelay(pdMS_TO_TICKS(100));
+    TEST_ASSERT_EQUAL(before_drain + 1, s_low_mem_events);
+
+    /* free the space: the next crossing is reported again */
+    int len = rtc_store_critical_data_read(data, READ_DATA_SIZE);
+    TEST_ASSERT(len > 0);
+    TEST_ASSERT(rtc_store_critical_data_release(len) == ESP_OK);
+    TEST_ASSERT(rtc_store_discard_data() == ESP_OK);
+    int before = s_low_mem_events;
+    fill_past_watermark(0);
+    vTaskDelay(pdMS_TO_TICKS(100));
+    TEST_ASSERT_EQUAL(before + 1, s_low_mem_events);
+
+    TEST_ASSERT(rtc_store_discard_data() == ESP_OK);
+    esp_event_handler_unregister(ESP_DIAG_DATA_STORE_EVENT, ESP_EVENT_ANY_ID, low_mem_handler);
+    rtc_store_deinit();
+    nvs_flash_deinit();
 }
 
 TEST_CASE("data store init deinit", "[data-store][data-store-rtc]")
