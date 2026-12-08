@@ -528,6 +528,15 @@ static esp_err_t esp_insights_cmd_handler(const void *in_data, size_t in_len, vo
         return ESP_FAIL;
     }
 
+    /* tinycbor recurses once per nesting level, so reject deep nesting before any parse.
+     * This also rejects a truncated or malformed payload.
+     */
+    if (!esp_insights_cbor_nesting_ok(in_data, in_len, ESP_INSIGHTS_CBOR_MAX_NESTING)) {
+        ESP_LOGE(TAG, "Malformed or too deeply nested command payload");
+        snprintf(resp_data, sizeof(resp_data), "{\"status\":\"payload error\"}");
+        goto out;
+    }
+
 #if CONFIG_ESP_INSIGHTS_DEBUG_ENABLED
     ESP_LOG_BUFFER_HEX_LEVEL(TAG, in_data, in_len, ESP_LOG_INFO);
     ESP_LOGI(TAG, "Received command, len %d: ", in_len);

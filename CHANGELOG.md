@@ -72,6 +72,8 @@
 - esp_diag_data_store: Deinit takes both locks and keeps them, so a waiting writer never uses a deleted lock. `rtc_store_critical_data_read_and_release()` releases the bytes read.
 - esp_diag_data_store: The checks that depend on the reset reason run once per boot. Initialising the store again in the same boot keeps its data.
 - esp_insights needs the esp_diagnostics and esp_diag_data_store of the same release: it calls `esp_diag_log_hook_deinit()` and relies on the data store init fix.
+- esp_insights: Reject a command payload that is malformed, nested more than 8 levels deep or contains a CBOR tag, before it is parsed. tinycbor recurses once per nesting level, so a deeply nested payload overflowed the stack. Its pretty printer also recurses once per tag.
+- esp_insights: The CBOR debug dump (`CONFIG_ESP_INSIGHTS_DEBUG_ENABLED`) uses tinycbor's pretty printer. The old dump freed the same iterator twice on a malformed payload, and did not check its allocations.
 
 ## 08-Dec-2026 (CBOR Encoder Overflow Fix)
 
