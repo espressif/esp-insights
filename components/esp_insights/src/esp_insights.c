@@ -99,26 +99,26 @@ typedef struct {
     uint8_t *scratch_buf;
     uint8_t *read_buf;      // buffer to hold data read from RTC buf
     int data_msg_id;
+    TickType_t data_msg_tick;   /* when data_msg_id was sent */
     uint32_t data_msg_len;
     SemaphoreHandle_t data_lock;
     char app_sha256[DIAG_HEX_SHA_SIZE + 1];
     bool data_sent;
 #if SEND_INSIGHTS_META
-#if INSIGHTS_CMD_RESP
-     bool conf_meta_msg_pending;
-     uint32_t conf_meta_msg_id;
-#endif
     bool meta_msg_pending;
     uint32_t meta_msg_id;
     uint32_t meta_crc;
 #endif /* SEND_INSIGHTS_META */
     bool data_send_inprogress;
+    bool send_again;    /* a send was requested while one was in progress */
     uint32_t log_write_fail_cnt; /* Count of failed log write */
     TimerHandle_t data_send_timer; /* timer to reset data_send_inprogress flag on timeout */
     char *node_id;
     int boot_msg_id;   /* To track whether first message is sent or not, -1:failed, 0:success, >0:inprogress */
+    TickType_t boot_msg_tick;   /* when boot_msg_id was sent */
 #if INSIGHTS_CMD_RESP
     int conf_msg_id;
+    TickType_t conf_msg_tick;   /* when conf_msg_id was sent */
 #endif
     bool init_done;     /* insights init done */
     bool enabled;       /* insights enable is done */
@@ -126,6 +126,20 @@ typedef struct {
 
 static esp_insights_data_t s_insights_data;
 static esp_insights_entry_t *s_periodic_insights_entry;
+
+static void insights_periodic_handler(void *priv_data);
+
+/* Ends the data send in progress. Must be called with data_lock held.
+ * A send requested meanwhile, such as on a low memory event, runs now.
+ */
+static void data_send_done(void)
+{
+    s_insights_data.data_send_inprogress = false;
+    if (s_insights_data.send_again) {
+        s_insights_data.send_again = false;
+        esp_rmaker_work_queue_add_task(insights_periodic_handler, NULL);
+    }
+}
 
 extern esp_err_t esp_insights_cmd_resp_init(void);
 
@@ -264,7 +278,20 @@ static esp_err_t esp_insights_register_periodic_handler(esp_rmaker_work_fn_t wor
 static void data_send_timeout_cb(TimerHandle_t handle)
 {
     xSemaphoreTake(s_insights_data.data_lock, portMAX_DELAY);
-    s_insights_data.data_send_inprogress = false;
+    /* The timer task can run this late. By then the message may be acked and the
+     * next one sent. Act only if the message in flight was sent a full timeout ago.
+     */
+    if (s_insights_data.data_msg_id <= 0 ||
+            xTaskGetTickCount() - s_insights_data.data_msg_tick < CLOUD_REPORTING_TIMEOUT_TICKS) {
+        xSemaphoreGive(s_insights_data.data_lock);
+        return;
+    }
+    data_send_done();
+    /* The next send reads these records again. Forget this message, so a
+     * late ack for it cannot release records that the next send has not sent.
+     */
+    s_insights_data.data_msg_id = 0;
+    s_insights_data.data_msg_len = 0;
     if (s_insights_data.boot_msg_id > 0) {
         s_insights_data.boot_msg_id = -1;
     }
@@ -293,11 +320,14 @@ static void insights_event_handler(void* arg, esp_event_base_t event_base,
                     ESP_LOGI(TAG, "Data message send success, msg_id:%d.", data ? data->msg_id : 0);
 #endif
                     esp_diag_data_store_critical_release(s_insights_data.data_msg_len);
+                    /* msg ids are reused, so release only once per send */
+                    s_insights_data.data_msg_id = 0;
+                    s_insights_data.data_msg_len = 0;
                     s_insights_data.data_sent = true;
-                    s_insights_data.data_send_inprogress = false;
                     if (xTimerIsTimerActive(s_insights_data.data_send_timer) == pdTRUE) {
                         xTimerStop(s_insights_data.data_send_timer, portMAX_DELAY);
                     }
+                    data_send_done();
 #if SEND_INSIGHTS_META
                 } else if (s_insights_data.meta_msg_pending && data->msg_id == s_insights_data.meta_msg_id) {
 #if INSIGHTS_DEBUG_ENABLED
@@ -330,11 +360,19 @@ static void insights_event_handler(void* arg, esp_event_base_t event_base,
             break;
         case INSIGHTS_EVENT_TRANSPORT_SEND_FAILED:
             xSemaphoreTake(s_insights_data.data_lock, portMAX_DELAY);
-            if (xTimerIsTimerActive(s_insights_data.data_send_timer) == pdTRUE) {
-                xTimerStop(s_insights_data.data_send_timer, portMAX_DELAY);
-            }
-            s_insights_data.data_send_inprogress = false;
-            if (s_insights_data.boot_msg_id > 0 && data->msg_id == s_insights_data.boot_msg_id) {
+            if (!data) {
+                /* A synchronous transport (HTTPS) posts this without a msg id, for any failed
+                 * send. Its send call already returned the error, and the sender handled it.
+                 */
+            } else if (s_insights_data.data_msg_id > 0 && data->msg_id == s_insights_data.data_msg_id) {
+                if (xTimerIsTimerActive(s_insights_data.data_send_timer) == pdTRUE) {
+                    xTimerStop(s_insights_data.data_send_timer, portMAX_DELAY);
+                }
+                /* the next send reads the same records again */
+                s_insights_data.data_msg_id = 0;
+                s_insights_data.data_msg_len = 0;
+                data_send_done();
+            } else if (s_insights_data.boot_msg_id > 0 && data->msg_id == s_insights_data.boot_msg_id) {
                 s_insights_data.boot_msg_id = -1;
             }
 #if INSIGHTS_CMD_RESP
@@ -403,6 +441,7 @@ static void send_boottime_data(void)
 #endif
     int msg_id = esp_insights_transport_data_send(s_insights_data.scratch_buf, len);
     s_insights_data.boot_msg_id = msg_id;
+    s_insights_data.boot_msg_tick = xTaskGetTickCount();
     if (msg_id > 0) {
         return;
     } else if (msg_id == 0) {
@@ -498,14 +537,11 @@ static void send_insights_conf_meta(void)
     insights_dbg_dump(s_insights_data.scratch_buf, len);
 #endif
     int msg_id = esp_insights_transport_data_send(s_insights_data.scratch_buf, len);
-    if (msg_id > 0) {
-        xSemaphoreTake(s_insights_data.data_lock, portMAX_DELAY);
-        s_insights_data.conf_meta_msg_pending = true;
-        s_insights_data.conf_meta_msg_id = msg_id;
-        xSemaphoreGive(s_insights_data.data_lock);
-    } else if (msg_id == 0) { /* sent successfully */
-        s_insights_data.conf_meta_msg_pending = false;
-    }
+    xSemaphoreTake(s_insights_data.data_lock, portMAX_DELAY);
+    /* > 0: in flight, the ack sets it to 0. 0: sent. -1: failed, sent again next period */
+    s_insights_data.conf_msg_id = (msg_id >= 0) ? msg_id : -1;
+    s_insights_data.conf_msg_tick = xTaskGetTickCount();
+    xSemaphoreGive(s_insights_data.data_lock);
 }
 #endif
 
@@ -595,6 +631,7 @@ static void send_insights_data(void)
         xSemaphoreTake(s_insights_data.data_lock, portMAX_DELAY);
         s_insights_data.data_msg_len = critical_consumed;
         s_insights_data.data_msg_id = msg_id;
+        s_insights_data.data_msg_tick = xTaskGetTickCount();
         xTimerReset(s_insights_data.data_send_timer, portMAX_DELAY);
         xSemaphoreGive(s_insights_data.data_lock);
         return;
@@ -608,7 +645,7 @@ static void send_insights_data(void)
     }
 data_send_end:
     xSemaphoreTake(s_insights_data.data_lock, portMAX_DELAY);
-    s_insights_data.data_send_inprogress = false;
+    data_send_done();
     xSemaphoreGive(s_insights_data.data_lock);
 }
 
@@ -629,10 +666,24 @@ static void insights_periodic_handler(void *priv_data)
         return;
     }
     if (s_insights_data.data_send_inprogress) {
+        /* run again when the send in progress ends, so a low memory event is not lost */
+        s_insights_data.send_again = true;
         xSemaphoreGive(s_insights_data.data_lock);
         return;
     }
     s_insights_data.data_send_inprogress = true;
+    /* An ack can be lost. A message still unacked after the send timeout is sent again. */
+    TickType_t now = xTaskGetTickCount();
+    if (s_insights_data.boot_msg_id > 0 &&
+            now - s_insights_data.boot_msg_tick > CLOUD_REPORTING_TIMEOUT_TICKS) {
+        s_insights_data.boot_msg_id = -1;
+    }
+#if INSIGHTS_CMD_RESP
+    if (s_insights_data.conf_msg_id > 0 &&
+            now - s_insights_data.conf_msg_tick > CLOUD_REPORTING_TIMEOUT_TICKS) {
+        s_insights_data.conf_msg_id = -1;
+    }
+#endif
     xSemaphoreGive(s_insights_data.data_lock);
 #if SEND_INSIGHTS_META
     if (insights_meta_changed()) {

@@ -87,12 +87,13 @@ static esp_err_t http_event_handle(esp_http_client_event_t *evt)
 
 static int esp_insights_https_data_send(void *data, size_t len)
 {
+    /* return -1 on error: callers read any positive value as an in-flight msg id */
     if (!data) {
-        return ESP_ERR_INVALID_ARG;
+        return -1;
     }
     if (!s_https_data.auth_key) {
         ESP_LOGE(TAG, "Transport not initialized");
-        return ESP_ERR_INVALID_STATE;
+        return -1;
     }
 
     int msg_id = -1;
