@@ -1,27 +1,27 @@
 [
     {
-        "command": "*",
+        "command": "![multi_stage]",
+        "wait_for": " Failures ",
+        "description": "Run every single-stage test"
+    },
+    {
+        "command": "\"data store validate data in RTC after crash\"",
         "wait_for": "\"read_critical_data_in_rtc\"",
-        "description": "Run tests 1-5, then test 6 shows sub-menu with options (1) and (2)"
+        "description": "Select the RTC multi-stage test, which shows its stage sub-menu"
     },
     {
         "command": "1",
         "wait_for": "Press ENTER to see the list of tests",
-        "description": "Run stage 1: write_critical_data_in_rtc_and_reset"
+        "description": "Run stage 1: write_critical_data_in_rtc_and_reset. The chip resets"
     },
     {
-        "command": "",
+        "command": "\"data store validate data in RTC after crash\"",
         "wait_for": "\"read_critical_data_in_rtc\"",
-        "description": "Press Enter to return to test 6 sub-menu"
+        "description": "Select the RTC multi-stage test again after the reset"
     },
     {
         "command": "2",
-        "wait_for": "OK",
-        "description": "Run stage 2: read_critical_data_in_rtc and wait for completion"
-    },
-    {
-        "command": "[cmd_resp]",
         "wait_for": " Failures ",
-        "description": "Run the command-response parser tests"
+        "description": "Run stage 2: read_critical_data_in_rtc"
     }
 ]
