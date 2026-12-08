@@ -96,7 +96,7 @@ static esp_err_t esp_insights_mqtt_init(void *userdata)
     err = esp_rmaker_factory_init();
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "Failed to initialize factory partition");
-        return err;
+        goto init_err;
     }
     s_mqtt_data.conn_params = get_mqtt_conn_params();
     if (!s_mqtt_data.conn_params) {

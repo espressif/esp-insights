@@ -11,6 +11,44 @@
 #include <esp_diagnostics.h>
 #include "esp_insights_encoder.h"
 
+static int dummy_send(void *data, size_t len)
+{
+    return 0;
+}
+
+static esp_err_t failing_init(void *userdata)
+{
+    return ESP_ERR_NO_MEM;
+}
+
+static esp_err_t invalid_state_init(void *userdata)
+{
+    return ESP_ERR_INVALID_STATE;
+}
+
+TEST_CASE("insights transport: a failed transport init is reported", "[esp_insights][robust]")
+{
+    esp_insights_transport_config_t bad = {
+        .callbacks = { .init = failing_init, .data_send = dummy_send },
+    };
+    esp_insights_transport_config_t good = {
+        .callbacks = { .data_send = dummy_send },
+    };
+    TEST_ASSERT_EQUAL(ESP_ERR_NO_MEM, esp_insights_transport_register(&bad));
+    /* the failed register leaves nothing registered */
+    TEST_ASSERT_EQUAL(ESP_OK, esp_insights_transport_register(&good));
+    esp_insights_transport_unregister();
+}
+
+TEST_CASE("insights transport: an init INVALID_STATE does not look like already registered", "[esp_insights][robust]")
+{
+    esp_insights_transport_config_t bad = {
+        .callbacks = { .init = invalid_state_init, .data_send = dummy_send },
+    };
+    /* esp_insights_init() ignores ESP_ERR_INVALID_STATE, which means "already registered" */
+    TEST_ASSERT_EQUAL(ESP_FAIL, esp_insights_transport_register(&bad));
+}
+
 #ifdef CONFIG_DIAG_LOG_MSG_ARG_FORMAT_TLV
 static uint8_t s_out[2048];
 

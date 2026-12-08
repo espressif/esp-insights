@@ -153,7 +153,11 @@ void esp_insights_deinit(void);
  *
  * @param[in] config Configurations of type \ref esp_insights_transport_config_t
  *
- * @return ESP_OK on success, appropriate error code otherwise
+ * @return
+ *  - ESP_OK on success
+ *  - ESP_ERR_INVALID_STATE if a transport is already registered
+ *  - ESP_ERR_INVALID_ARG if config or its data_send callback is NULL
+ *  - the error of the transport init callback, with ESP_FAIL in place of ESP_ERR_INVALID_STATE
  */
 esp_err_t esp_insights_transport_register(esp_insights_transport_config_t *config);
 
