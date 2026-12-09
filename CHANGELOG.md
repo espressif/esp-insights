@@ -1,3 +1,8 @@
+## 08-Dec-2026 (Core Dump Summary ESP-IDF v6.0 Fix)
+
+- esp_insights: Allow `ESP_INSIGHTS_COREDUMP_ENABLE` on ESP-IDF v6.0 and later. It depended on `ESP_COREDUMP_DATA_FORMAT_ELF`, which v6.0 removed along with the binary core dump format, so the option could not be enabled and no crash summary reached Insights. It now depends on a core dump to flash that is not in the binary format.
+- Bump component version: esp_insights 1.3.6
+
 ## 01-Dec-2026 (Command Response Parser Fix)
 
 - esp_insights: Bound the command path depth in the command-response parser. Entries whose `"n"` path is deeper than the supported depth are rejected and not executed.
