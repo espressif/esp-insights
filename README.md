@@ -114,6 +114,13 @@ This however comes with the network cost. It is advisable for a developer to kee
 If you find an issue with ESP-Insights, or wish to submit an enhancement request, please use the Issues section on Github.
 For ESP-IDF related issues please use [esp-idf](https://github.com/espressif/esp-idf) repo.
 
+### Changelog and versions
+
+- A change adds its entry to [CHANGELOG.md](CHANGELOG.md), under `## [Unreleased]`. Start the entry with the component name, for example `esp_insights:`.
+- A change does not bump the component versions.
+- A release bumps the `version` in each changed `components/<name>/idf_component.yml`. It also renames `[Unreleased]` to a dated heading that lists the new versions, and adds an empty `[Unreleased]` above it. It keeps the sibling version constraints in `components/esp_insights/idf_component.yml` in step.
+- Merging to `main` publishes the components whose version changed.
+
 ## License
 
 ESP-Insights code is covered under Apache2 license. Submodules and other third party repos have their own license.
