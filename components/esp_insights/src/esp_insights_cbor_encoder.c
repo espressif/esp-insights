@@ -37,6 +37,30 @@ static struct cbor_encoder_data {
 
 static inline void _cbor_encode_meta_hdr(CborEncoder *hdr_map, const rtc_store_meta_header_t *hdr);
 
+/* Bytes missing in the last encode that overflowed, for the callers' messages */
+static size_t s_last_extra_bytes;
+
+size_t esp_insights_cbor_encoder_last_extra_bytes(void)
+{
+    return s_last_extra_bytes;
+}
+
+/* Returns the encoded size, or 0 if the output buffer was too small.
+ * After an overflow, tinycbor keeps the missing byte count in place of the
+ * write pointer, so cbor_encoder_get_buffer_size() is not valid then.
+ */
+static size_t encoded_size(const CborEncoder *encoder, const void *data)
+{
+    size_t extra = cbor_encoder_get_extra_bytes_needed(encoder);
+    s_last_extra_bytes = extra;
+    if (extra) {
+        /* Debug level: the callers decide what to report */
+        ESP_LOGD(TAG, "Encode buffer too small, %u more bytes needed", (unsigned) extra);
+        return 0;
+    }
+    return cbor_encoder_get_buffer_size(encoder, data);
+}
+
 esp_err_t esp_insights_cbor_encoder_register_meta_cb(insights_cbor_encoder_cb_t cb)
 {
     if (s_priv_data.cb_cnt == CBOR_ENC_MAX_CBS) {
@@ -72,7 +96,7 @@ size_t esp_insights_cbor_encode_diag_end(void *data)
 {
     cbor_encoder_close_container(&s_result_map, &s_diag_map);
     cbor_encoder_close_container(&s_encoder, &s_result_map);
-    return cbor_encoder_get_buffer_size(&s_encoder, data);
+    return encoded_size(&s_encoder, data);
 }
 
 void esp_insights_cbor_encode_diag_data_begin(void)
@@ -693,7 +717,7 @@ size_t esp_insights_cbor_encode_meta_end(void *data)
 {
     cbor_encoder_close_container(&s_meta_result_map, &s_diag_meta_map);
     cbor_encoder_close_container(&s_meta_encoder, &s_meta_result_map);
-    return cbor_encoder_get_buffer_size(&s_meta_encoder, data);
+    return encoded_size(&s_meta_encoder, data);
 }
 
 void esp_insights_cbor_encode_meta_data_begin(void)

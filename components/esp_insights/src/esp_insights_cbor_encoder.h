@@ -76,6 +76,11 @@ void esp_insights_cbor_encode_meta_variables(const esp_diag_variable_meta_t *var
 void esp_insights_cbor_encode_meta_data_end(void);
 size_t esp_insights_cbor_encode_meta_end(void *data);
 
+/**
+ * @brief Bytes that the last encode that overflowed was missing, 0 if it fit
+ */
+size_t esp_insights_cbor_encoder_last_extra_bytes(void);
+
 
 /* For encoding conf data */
 void esp_insights_cbor_encode_conf_meta_begin(void *data, size_t data_size, const char *version, const char *sha256);
