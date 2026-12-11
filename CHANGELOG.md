@@ -1,3 +1,5 @@
+## [Unreleased]
+
 ## 08-Dec-2026 (CBOR Encoder Overflow Fix)
 
 - esp_insights: Do not send a message that does not fit the send buffer.
