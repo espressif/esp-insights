@@ -205,6 +205,21 @@ typedef struct {
 esp_err_t esp_diag_log_hook_init(esp_diag_log_config_t *config);
 
 /**
+ * @brief Deinitialize diagnostics log hook
+ *
+ * Stops log capture and clears the callback, so that \ref esp_diag_log_hook_init can be called again.
+ *
+ * @note After this returns, no new logs are captured. A log already being recorded on another task may
+ *       still call the previous callback once, with its previous argument. Keep the resources the callback
+ *       uses valid for a short while after deinit. If \ref esp_diag_log_hook_init runs again during that
+ *       call, the callback can get the new argument. Enabled log types are cleared: call
+ *       \ref esp_diag_log_hook_enable again after the next init.
+ *
+ * @return ESP_OK if successful, ESP_ERR_INVALID_STATE if the log hook is not initialized.
+ */
+esp_err_t esp_diag_log_hook_deinit(void);
+
+/**
  * @brief Enable the diagnostics log hook for provided log type
  *
  * @param[in] type Log type to enable, can be the bitwise OR of types from \ref esp_diag_log_type_t
