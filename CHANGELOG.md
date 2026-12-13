@@ -1,5 +1,7 @@
 ## [Unreleased]
 
+- esp_diagnostics: Report the external heap metrics on every target with PSRAM enabled. They were gated on `CONFIG_ESP32_SPIRAM_SUPPORT`, which ESP-IDF defines only for the ESP32, as the old name of `CONFIG_SPIRAM`.
+
 ## 17-Dec-2026 (esp_insights 1.4.0, esp_diagnostics 1.4.0, esp_diag_data_store 1.2.0)
 
 - esp_insights: Allow `ESP_INSIGHTS_COREDUMP_ENABLE` on ESP-IDF v6.0 and later. It depended on `ESP_COREDUMP_DATA_FORMAT_ELF`, which v6.0 removed along with the binary core dump format, so the option could not be enabled and no crash summary reached Insights. It now depends on a core dump to flash that is not in the binary format.
