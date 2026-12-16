@@ -47,3 +47,19 @@ esp_err_t esp_insights_cbor_decoder_done(cbor_parse_ctx_t *ctx);
  * @return esp_err_t ESP_OK on success, apt error otherwise
  */
 esp_err_t esp_insights_cbor_decode_dump(const uint8_t *buffer, int len);
+
+/** Deepest container nesting that the command parser accepts.
+ *  A valid command is 4 levels deep: {"config": [{"n": [...]}]}. */
+#define ESP_INSIGHTS_CBOR_MAX_NESTING 8
+
+/**
+ * @brief   Checks that a CBOR message is well formed and nested at most max_depth levels deep
+ *
+ * It walks the items without recursion, so it is safe on any input.
+ *
+ * @param buffer    buffer to check
+ * @param len       length of the buffer
+ * @param max_depth deepest nesting allowed, at most ESP_INSIGHTS_CBOR_MAX_NESTING
+ * @return true if the message is well formed and not nested too deeply
+ */
+bool esp_insights_cbor_nesting_ok(const uint8_t *buffer, size_t len, int max_depth);

@@ -14,6 +14,7 @@
 #include <cbor.h>
 #include <esp_insights.h>
 #include "esp_insights_internal.h"
+#include "esp_insights_cbor_decoder.h"
 
 #define TEST_MAX_DEPTH 10   /* MAX_CMD_DEPTH in esp_insights_cmd_resp.c */
 
@@ -235,11 +236,14 @@ TEST_CASE("cmd_resp: path string running past the payload end is rejected", "[cm
         0x81, 0xA1, 0x61, 'n', 0x82, 0x64, 't', 'e', 's', 't',
         0x74, 'c', 'm', 'd',
     };
+    /* The nesting pre-check rejects it, before the parser's string guards are reached */
+    TEST_ASSERT_FALSE(esp_insights_cbor_nesting_ok(truncated, sizeof(truncated), ESP_INSIGHTS_CBOR_MAX_NESTING));
     memcpy(s_buf, truncated, sizeof(truncated));
     TEST_ASSERT_EQUAL_STRING("{\"status\":\"payload error\"}", handle(sizeof(truncated), ESP_FAIL));
     TEST_ASSERT_EQUAL(0, s_cmd_calls);
 }
 
+/* test_buf1 nests 12 levels, so the nesting pre-check rejects it before the parser */
 TEST_CASE("cmd_resp: built-in test vectors parse", "[cmd_resp]")
 {
     setup();
@@ -266,4 +270,56 @@ TEST_CASE("cmd_resp: non-string top-level key is skipped with its value", "[cmd_
     handle_raw(value_missing, sizeof(value_missing), "{\"status\":\"payload error\"}", ESP_FAIL);
     handle_raw(before_config, sizeof(before_config), "{\"status\":\"payload error\"}", ESP_FAIL);
     TEST_ASSERT_EQUAL(0, s_cmd_calls);
+}
+
+/* n nested arrays around an integer */
+static size_t build_nested(uint8_t *buf, size_t size, int n)
+{
+    TEST_ASSERT_LESS_THAN(size, (size_t) n + 1);
+    memset(buf, 0x81, n);   /* array of one item */
+    buf[n] = 0x01;          /* the integer 1 */
+    return n + 1;
+}
+
+TEST_CASE("cmd_resp: CBOR nesting check", "[cmd_resp]")
+{
+    static uint8_t buf[400];
+    size_t len = build_nested(buf, sizeof(buf), ESP_INSIGHTS_CBOR_MAX_NESTING);
+    TEST_ASSERT_TRUE(esp_insights_cbor_nesting_ok(buf, len, ESP_INSIGHTS_CBOR_MAX_NESTING));
+    len = build_nested(buf, sizeof(buf), ESP_INSIGHTS_CBOR_MAX_NESTING + 1);
+    TEST_ASSERT_FALSE(esp_insights_cbor_nesting_ok(buf, len, ESP_INSIGHTS_CBOR_MAX_NESTING));
+    /* a container that ends early */
+    len = build_nested(buf, sizeof(buf), 3);
+    TEST_ASSERT_FALSE(esp_insights_cbor_nesting_ok(buf, len - 1, ESP_INSIGHTS_CBOR_MAX_NESTING));
+    /* a map whose value is missing */
+    const uint8_t no_value[] = {0xA1, 0x00};
+    TEST_ASSERT_FALSE(esp_insights_cbor_nesting_ok(no_value, sizeof(no_value), ESP_INSIGHTS_CBOR_MAX_NESTING));
+    /* a tag, and a chain of 2000 tags: the pretty printer recurses once per tag */
+    const uint8_t one_tag[] = {0xA1, 0x61, 'a', 0xC6, 0x01};
+    TEST_ASSERT_FALSE(esp_insights_cbor_nesting_ok(one_tag, sizeof(one_tag), ESP_INSIGHTS_CBOR_MAX_NESTING));
+    static uint8_t tags[2001];
+    memset(tags, 0xC6, 2000);   /* tag 6 */
+    tags[2000] = 0x01;
+    TEST_ASSERT_FALSE(esp_insights_cbor_nesting_ok(tags, sizeof(tags), ESP_INSIGHTS_CBOR_MAX_NESTING));
+    TEST_ASSERT_EQUAL(ESP_FAIL, esp_insights_cbor_decode_dump(tags, sizeof(tags)));
+}
+
+TEST_CASE("cmd_resp: deeply nested payload is rejected", "[cmd_resp]")
+{
+    setup();
+    /* {"config": [[[ ... 300 levels ... ]]]}: tinycbor would recurse 300 times */
+    const uint8_t head[] = {0xA1, 0x66, 'c', 'o', 'n', 'f', 'i', 'g'};
+    memcpy(s_buf, head, sizeof(head));
+    size_t len = sizeof(head) + build_nested(s_buf + sizeof(head), sizeof(s_buf) - sizeof(head), 300);
+    TEST_ASSERT_EQUAL_STRING("{\"status\":\"payload error\"}", handle(len, ESP_FAIL));
+    TEST_ASSERT_EQUAL(0, s_cmd_calls);
+}
+
+TEST_CASE("cmd_resp: one-byte map payload is rejected", "[cmd_resp]")
+{
+    /* With the debug dump on, this used to free the same iterator twice */
+    setup();
+    s_buf[0] = 0xA1;
+    TEST_ASSERT_EQUAL_STRING("{\"status\":\"payload error\"}", handle(1, ESP_FAIL));
+    TEST_ASSERT_EQUAL(ESP_FAIL, esp_insights_cbor_decode_dump(s_buf, 1));
 }
