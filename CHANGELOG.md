@@ -1,5 +1,6 @@
 ## [Unreleased]
 
+- esp_insights: Allow `ESP_INSIGHTS_COREDUMP_ENABLE` on ESP-IDF v6.0 and later. It depended on `ESP_COREDUMP_DATA_FORMAT_ELF`, which v6.0 removed along with the binary core dump format, so the option could not be enabled and no crash summary reached Insights. It now depends on a core dump to flash that is not in the binary format.
 - esp_diagnostics: Fix the TLV log argument parser.
   - `%%` consumed an argument, and a `*` width or precision did not. Later arguments were read from the wrong slots, so a `%s` could crash.
   - A `%s` longer than 255 bytes had its length wrapped. A `%.*s` is now read only up to its precision.
