@@ -1,12 +1,12 @@
 ## [Unreleased]
 
-- esp_diagnostics: Capture `ESP_LOGx` logs on ESP-IDF v5.5 and later. Since v5.5, `ESP_LOGx` prints through `esp_log()`, which the log hook did not wrap, so only direct `esp_log_write()` and `esp_log_writev()` calls were recorded. The hook now also wraps `esp_log()`, as espressif/esp-now does.
 - esp_diagnostics: Fix the TLV log argument parser.
   - `%%` consumed an argument, and a `*` width or precision did not. Later arguments were read from the wrong slots, so a `%s` could crash.
   - A `%s` longer than 255 bytes had its length wrapped. A `%.*s` is now read only up to its precision.
   - A `%s` that does not fit the argument buffer is now cut to fit. Before, it was dropped and parsing stopped.
   - `%U` and `%O` are stored as unsigned long. `%Ld`, `%Lu` and `%qd` are read as long long, and `%hf` as double.
   - An incomplete conversion at the end of the format is ignored.
+- esp_diagnostics: Capture `ESP_LOGx` logs on ESP-IDF v5.5 and later. Since v5.5, `ESP_LOGx` prints through `esp_log()`, which the log hook did not wrap, so only direct `esp_log_write()` and `esp_log_writev()` calls were recorded. The hook now also wraps `esp_log()`, as espressif/esp-now does.
 - esp_diagnostics: `esp_diag_log_hook_init()` rejects a NULL config or callback.
 - esp_diagnostics: Add `esp_diag_log_hook_deinit()`, so the log hook can be initialized again.
 
