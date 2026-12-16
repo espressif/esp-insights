@@ -305,6 +305,11 @@ esp_err_t rtc_store_critical_data_write(void *data, size_t len)
         return ESP_FAIL;
     }
     xSemaphoreTake(s_priv_data.critical.lock, portMAX_DELAY);
+    if (!s_priv_data.init) {
+        /* deinit ran while we waited for the lock */
+        xSemaphoreGive(s_priv_data.critical.lock);
+        return ESP_ERR_INVALID_STATE;
+    }
 
     size_t curr_free = data_store_get_free(s_priv_data.critical.store);
     // size_t free_at_end = data_store_get_free_at_end(s_priv_data.critical.store);
@@ -363,6 +368,10 @@ esp_err_t rtc_store_non_critical_data_write(const char *dg, void *data, size_t l
 
     if (xSemaphoreTake(s_priv_data.non_critical.lock, 0) == pdFALSE) {
         return ESP_FAIL;
+    }
+    if (!s_priv_data.init) {
+        xSemaphoreGive(s_priv_data.non_critical.lock);
+        return ESP_ERR_INVALID_STATE;
     }
 
 #if CONFIG_RTC_STORE_OVERWRITE_NON_CRITICAL_DATA
@@ -435,9 +444,9 @@ static int rtc_store_data_read(rbuf_data_t *rbuf_data, uint8_t *buf, size_t size
     }
 
     xSemaphoreTake(rbuf_data->lock, portMAX_DELAY);
-    size = rtc_store_data_read_unsafe(rbuf_data, buf, size);
+    int data_read = s_priv_data.init ? rtc_store_data_read_unsafe(rbuf_data, buf, size) : -1;
     xSemaphoreGive(rbuf_data->lock);
-    return size;
+    return data_read;
 }
 
 static esp_err_t rtc_store_data_release(rbuf_data_t *rbuf_data, size_t size)
@@ -447,7 +456,7 @@ static esp_err_t rtc_store_data_release(rbuf_data_t *rbuf_data, size_t size)
     }
     xSemaphoreTake(rbuf_data->lock, portMAX_DELAY);
     data_store_info_t *info = (data_store_info_t *) &rbuf_data->store->info;
-    if (info->filled < size) {
+    if (!s_priv_data.init || info->filled < size) {
         xSemaphoreGive(rbuf_data->lock);
         return ESP_FAIL;
     }
@@ -469,7 +478,7 @@ int rtc_store_critical_data_read_and_release(uint8_t *buf, size_t size)
 {
     int data_read = rtc_store_data_read(&s_priv_data.critical, buf, size);
     if (data_read > 0) {
-        rtc_store_data_release(&s_priv_data.critical, size);
+        rtc_store_data_release(&s_priv_data.critical, data_read);
     }
     return data_read;
 }
@@ -498,19 +507,20 @@ esp_err_t rtc_store_non_critical_data_release(size_t size)
     return rtc_store_data_release(&s_priv_data.non_critical, size);
 }
 
-static void rtc_store_rbuf_deinit(rbuf_data_t *rbuf_data)
-{
-    if (rbuf_data->lock) {
-        vSemaphoreDelete(rbuf_data->lock);
-        rbuf_data->lock = NULL;
-    }
-}
-
 void rtc_store_deinit(void)
 {
-    rtc_store_rbuf_deinit(&s_priv_data.critical);
-    rtc_store_rbuf_deinit(&s_priv_data.non_critical);
+    /* The locks are kept for the next init: a writer may be waiting on them.
+     * Taking both makes sure no operation is in progress when init is cleared.
+     */
+    if (!s_priv_data.critical.lock || !s_priv_data.non_critical.lock) {
+        s_priv_data.init = false;
+        return;
+    }
+    xSemaphoreTake(s_priv_data.critical.lock, portMAX_DELAY);
+    xSemaphoreTake(s_priv_data.non_critical.lock, portMAX_DELAY);
     s_priv_data.init = false;
+    xSemaphoreGive(s_priv_data.non_critical.lock);
+    xSemaphoreGive(s_priv_data.critical.lock);
 }
 
 static bool rtc_store_integrity_check(data_store_t *store)
@@ -523,6 +533,12 @@ static bool rtc_store_integrity_check(data_store_t *store)
     return true;
 }
 
+/* Set after the first init in this boot. The checks that depend on the reset
+ * reason, and a new meta header, belong to the boot, not to each init: an
+ * init after a deinit in the same boot must keep the data written so far.
+ */
+static bool s_boot_init_done;
+
 static esp_err_t rtc_store_rbuf_init(rbuf_data_t *rbuf_data,
                                      data_store_t *rtc_store,
                                      uint8_t *rtc_buf,
@@ -530,7 +546,10 @@ static esp_err_t rtc_store_rbuf_init(rbuf_data_t *rbuf_data,
 {
     esp_reset_reason_t reset_reason = esp_reset_reason();
 
-    rbuf_data->lock = xSemaphoreCreateMutex();
+    /* created once and never deleted, see rtc_store_deinit() */
+    if (!rbuf_data->lock) {
+        rbuf_data->lock = xSemaphoreCreateMutex();
+    }
     if (!rbuf_data->lock) {
 #if RTC_STORE_DBG_PRINTS
         printf("rtc_store_rbuf_init: lock creation failed\n");
@@ -539,9 +558,9 @@ static esp_err_t rtc_store_rbuf_init(rbuf_data_t *rbuf_data,
     }
 
     /* Check for stale data */
-    if (reset_reason == ESP_RST_UNKNOWN ||
+    if (!s_boot_init_done && (reset_reason == ESP_RST_UNKNOWN ||
             reset_reason == ESP_RST_POWERON ||
-            reset_reason == ESP_RST_BROWNOUT) {
+            reset_reason == ESP_RST_BROWNOUT)) {
         // TODO: also check if hash is changed
         rtc_store->info.value = 0;
     }
@@ -696,20 +715,22 @@ esp_err_t rtc_store_init(void)
 #if RTC_STORE_DBG_PRINTS
         printf("rtc_store_rbuf_init(non_critical) failed\n");
 #endif
-        rtc_store_rbuf_deinit(&s_priv_data.critical);
         return err;
     }
 
-    esp_reset_reason_t reset_reason = esp_reset_reason();
-    if (reset_reason == ESP_RST_UNKNOWN ||
-            reset_reason == ESP_RST_POWERON ||
-            reset_reason == ESP_RST_BROWNOUT) {
-        /* TODO: also reset meta when the firmware hash changes across an
-         * OTA so stale meta_hdr entries don't outlive the app that
-         * produced them. */
-        s_rtc_store.meta_hdr_idx = -1;
+    if (!s_boot_init_done) {
+        esp_reset_reason_t reset_reason = esp_reset_reason();
+        if (reset_reason == ESP_RST_UNKNOWN ||
+                reset_reason == ESP_RST_POWERON ||
+                reset_reason == ESP_RST_BROWNOUT) {
+            /* TODO: also reset meta when the firmware hash changes across an
+             * OTA so stale meta_hdr entries don't outlive the app that
+             * produced them. */
+            s_rtc_store.meta_hdr_idx = -1;
+        }
+        rtc_store_meta_hdr_init();
+        s_boot_init_done = true;
     }
-    rtc_store_meta_hdr_init();
 
     s_priv_data.critical.low_mem_watermark = DIAG_CRITICAL_DATA_REPORTING_WATERMARK;
     s_priv_data.critical.low_mem_reported = false;

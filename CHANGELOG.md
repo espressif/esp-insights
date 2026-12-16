@@ -55,6 +55,23 @@
 - esp_diagnostics: Fix the task backtrace.
   - It wrote past its 16-entry array on deep stacks.
   - For a task that yielded, it now starts from the solicited frame, so no caller is skipped.
+- esp_insights: `esp_insights_enable()` works again after `esp_insights_disable()`.
+  - Disable deinitialises the log hook, so the next enable can initialise it.
+  - The node id is kept until `esp_insights_deinit()`, because the transports point to it. A different node id passed to init or enable meanwhile is ignored, with a warning.
+  - `read_buf` is freed with the other buffers.
+- esp_insights: Late callbacks after disable do not touch freed memory.
+  - `data_lock` is created once and kept. The periodic entry is static.
+  - Timer callbacks check `enabled` and their timer handle under the lock, so a timer being deleted is not re-armed, even when the callback runs after the next enable.
+  - Work that runs after disable returns early.
+- esp_insights: The cleanup that disable queues skips when an enable started after it was queued. When the work queue is full, the buffers are kept for the next enable or for deinit.
+- esp_insights: Disable stops the send timeout timer. Enable clears the state of a send that was in flight at disable, so sends resume.
+- esp_insights: `esp_insights_init()` after `esp_insights_disable()` calls `esp_insights_enable()`. Before, it set up the transport again, and with MQTT the connect failed and stopped the shared work queue.
+- esp_insights: A disable and enable before the work queue starts queues no second first call.
+- esp_insights: A failed enable undoes what it set up.
+- esp_insights: `esp_insights_send_data()` returns `ESP_ERR_INVALID_STATE` when Insights is not enabled.
+- esp_diag_data_store: Deinit takes both locks and keeps them, so a waiting writer never uses a deleted lock. `rtc_store_critical_data_read_and_release()` releases the bytes read.
+- esp_diag_data_store: The checks that depend on the reset reason run once per boot. Initialising the store again in the same boot keeps its data.
+- esp_insights needs the esp_diagnostics and esp_diag_data_store of the same release: it calls `esp_diag_log_hook_deinit()` and relies on the data store init fix.
 
 ## 08-Dec-2026 (CBOR Encoder Overflow Fix)
 
