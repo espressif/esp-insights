@@ -46,6 +46,15 @@
 - esp_diag_data_store: Post the write-fail event with the caller's data length, and post events with the lock released.
 - esp_diag_data_store: Close the NVS handle used for the boot counter. A missing boot count keeps the generation id.
 - esp_diag_data_store: Limit `RAM_STORE_DATA_SIZE` to 32767, since buffer offsets are 16 bits wide. A larger value never worked. Such a config now gets the default 6144: set it explicitly.
+- esp_diagnostics: Fix `esp_diag_task_snapshot_get()`.
+  - It wrote one entry per task, past the end of the caller's array when `size` was smaller than the task count.
+  - It stalled the other core with interrupts disabled. If that core held the kernel lock, `eTaskGetState()` waited on it forever. It also returned in that state when its allocation failed.
+  - It now suspends the scheduler on every core, as `esp_backtrace_print_all_tasks()` does. It must be called from a task.
+  - From an ISR, or while the scheduler is not running, it returns 0 and `esp_diag_task_snapshot_dump()` does nothing.
+  - The backtrace of a running task starts from its current frame, not from its stale saved context.
+- esp_diagnostics: Fix the task backtrace.
+  - It wrote past its 16-entry array on deep stacks.
+  - For a task that yielded, it now starts from the solicited frame, so no caller is skipped.
 
 ## 08-Dec-2026 (CBOR Encoder Overflow Fix)
 
