@@ -33,6 +33,9 @@ def parse_args():
     p.add_argument("--sequence", help="JSON file or JSON string defining command sequence")
     p.add_argument("--step-delay", type=float, default=2.0,
                    help="Delay between steps in sequence (default 2.0s)")
+    p.add_argument("--wait-menu", type=float, default=0.0,
+                   help="Seconds to wait for the Unity menu before the first command (0 = no wait). "
+                        "Retries the connection, then sends ENTER until the menu prompt shows.")
 
     return p.parse_args()
 
@@ -58,7 +61,7 @@ def load_sequence(sequence_arg):
         print(f"ERROR: Invalid sequence format: {sequence_arg}", file=sys.stderr)
         return None
 
-def wait_for_label(ser, log_fh, label, timeout, verbose, use_regex=False):
+def wait_for_label(ser, log_fh, label, timeout, verbose, use_regex=False, report_timeout=True):
     """Wait for a specific label in serial output"""
     if use_regex:
         pattern = re.compile(label)
@@ -78,7 +81,8 @@ def wait_for_label(ser, log_fh, label, timeout, verbose, use_regex=False):
         elapsed = current_time - start_time
 
         if timeout > 0 and elapsed > timeout:
-            print(f"ERROR: Timeout after {timeout}s waiting for '{label}'", file=sys.stderr)
+            if report_timeout:
+                print(f"ERROR: Timeout after {timeout}s waiting for '{label}'", file=sys.stderr)
             verbose_print(verbose, f"Last 500 chars in buffer: ...{buffer[-500:]}")
             return False
 
@@ -112,6 +116,34 @@ def send_command(ser, command, verbose):
         verbose_print(verbose, f"Sending command: '{command}'")
     ser.write(f"{command}\r\n".encode())
     ser.flush()
+
+MENU_PROMPT = "Enter test for running."
+
+def open_port(url, baud, wait):
+    """Open the port. Retry for up to `wait` seconds, e.g. while an emulator starts."""
+    deadline = time.time() + wait
+    while True:
+        try:
+            return serial_for_url(url, baudrate=baud, timeout=1)
+        except SerialException:
+            if time.time() >= deadline:
+                raise
+            time.sleep(0.5)
+
+def wait_for_menu(ser, log_fh, wait, verbose):
+    """Send ENTER until the Unity menu prompt shows.
+
+    unity_gets() drops any input that arrives before it starts reading, so a
+    command sent before the menu is ready is lost.
+    """
+    deadline = time.time() + wait
+    while time.time() < deadline:
+        send_command(ser, "", verbose)
+        if wait_for_label(ser, log_fh, MENU_PROMPT, 2.0, verbose, report_timeout=False):
+            time.sleep(0.5)
+            return True
+    print(f"ERROR: Unity menu not ready after {wait}s", file=sys.stderr)
+    return False
 
 def run_sequence(ser, log_fh, sequence, step_delay, timeout, verbose):
     """Execute a sequence of commands and waits"""
@@ -155,7 +187,7 @@ def main():
     verbose_print(args.verbose, f"Opening serial port: {url} @ {args.baud} baud...")
 
     try:
-        ser = serial_for_url(url, baudrate=args.baud, timeout=1)
+        ser = open_port(url, args.baud, args.wait_menu)
     except SerialException as e:
         print(f"ERROR: could not open serial port {url}: {e}", file=sys.stderr)
         sys.exit(2)
@@ -206,6 +238,9 @@ def main():
             time.sleep(args.post_pulse_delay)
         else:
             verbose_print(args.verbose, "Skipping DTR/RTS toggle (--no-toggle used).")
+
+        if args.wait_menu > 0 and not wait_for_menu(ser, log_fh, args.wait_menu, args.verbose):
+            sys.exit(6)
 
         if args.sequence:
             verbose_print(args.verbose, "Running custom test sequence...")

@@ -1,6 +1,10 @@
 workflow:
   rules:
     - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+    # A push to a branch with an open MR runs only the MR pipeline. The branch
+    # pipeline can still be started by hand ("Run pipeline", source "web").
+    - if: $CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH && $CI_OPEN_MERGE_REQUESTS
+      when: never
     - if: $CI_COMMIT_BRANCH
 
 stages:
@@ -211,60 +215,77 @@ build_idf_v6.0:
   variables:
     EXAMPLE_TARGETS: "esp32 esp32s2 esp32c3 esp32s3 esp32c6 esp32c2"
 
-.unit_test_template:
-  image: espressif/idf:release-v5.4
-  variables:
-    TARGET: ${TARGET}
-    APP_BIN: "esp_insights_test.bin"
+.emu_unit_test_template:
+  # Unit tests on esp-emu (github.com/espressif/esp-emulator), no board needed.
+  # run_test.py drives the emulated UART over TCP, so the RTC test's reset
+  # stages run as on a board.
   stage: test
+  tags:
+    - build
   dependencies: []
   needs: []
   timeout: 30m
-  tags:
-    - idf_unit_test_runner
-  before_script:
-    # acquire esp device
-    - *setup_hardware
+  variables:
+    ESP_EMU_VERSION: "1.5.0"
+    ESP_EMU_SHA256: "6913e0dca08023ed0e298499a05ef05518feecfca8c6812ca93ebd9fe5adb9c9"
   script:
-    # build unit test application
-    - echo $IDF_PATH
-    - cd $CI_PROJECT_DIR
+    - ESP_EMU_TGZ=esp-emu-${ESP_EMU_VERSION}-x86_64-unknown-linux-gnu.tar.gz
+    - curl -fsSL -o ${ESP_EMU_TGZ} https://github.com/espressif/esp-emulator/releases/download/v${ESP_EMU_VERSION}/${ESP_EMU_TGZ}
+    - echo "${ESP_EMU_SHA256}  ${ESP_EMU_TGZ}" | sha256sum -c -
+    - tar -xzf ${ESP_EMU_TGZ}
+    - export ESP_EMU=${CI_PROJECT_DIR}/esp-emu-${ESP_EMU_VERSION}-x86_64-unknown-linux-gnu/esp-emu
     - cd unit_test_app
-    - idf.py set-target $TARGET
+    - if [ -n "${SDKCONFIG_CI}" ]; then cat ${SDKCONFIG_CI} >> sdkconfig.defaults; fi
+    - idf.py set-target ${TARGET}
     - idf.py build
-
-    # flash above built application
-    - *flash_firmware
-
-    # start the rfc2217 server
-    - python3 ${CI_PROJECT_DIR}/resource-pool-cli.py rfc2217-server ${RESOURCE_CONFIG_FILE}
-
-    # run the unit tests
-    - python3 run_test.py $DEVICE_PORT --sequence tests_sequence.json --log-file result.txt
-
-    # check the result.txt for any FAIL entries
-    - if grep -q FAIL result.txt; then
-    - echo "❌ Found FAIL entries in result.txt"
-    - exit 1
-    - else
-    - echo "✅ No FAIL entries found"
-    - fi
-  after_script:
-      - *release_hardware
+    - idf.py merge-bin -o merged.bin
+    - ${ESP_EMU} --chip ${TARGET} --firmware build/merged.bin --uart-tcp 127.0.0.1:5555 --timeout 1200 > emu.log 2>&1 &
+    - python3 run_test.py socket://127.0.0.1:5555 --no-toggle --wait-menu 120 --sequence tests_sequence.json --log-file result.txt --read-timeout 600
+    - |
+      if grep -q ":FAIL" result.txt; then
+        echo "Found FAIL entries in result.txt"
+        exit 1
+      fi
+      grep -E '^[0-9]+ Tests [0-9]+ Failures' result.txt || true
+      # Both summaries must be there, each with tests: the single-stage run and RTC stage 2
+      test "$(grep -cE '^[1-9][0-9]* Tests 0 Failures' result.txt)" -ge 2
   artifacts:
     when: always
     paths:
       - unit_test_app/result.txt
+      - unit_test_app/emu.log
 
-unit_test_esp32C3:
-  extends: .unit_test_template
+unit_test_emu_esp32c3_idf_v5.4:
+  extends: .emu_unit_test_template
+  image: espressif/idf:release-v5.4
   variables:
     TARGET: "esp32c3"
 
-unit_test_esp32:
-  extends: .unit_test_template
+unit_test_emu_esp32s3_idf_v5.4:
+  extends: .emu_unit_test_template
+  image: espressif/idf:release-v5.4
   variables:
-    TARGET: "esp32"
+    TARGET: "esp32s3"
+
+unit_test_emu_esp32c3_idf_v6.0:
+  extends: .emu_unit_test_template
+  image: espressif/idf:release-v6.0
+  variables:
+    TARGET: "esp32c3"
+
+unit_test_emu_esp32s3_idf_v6.0:
+  extends: .emu_unit_test_template
+  image: espressif/idf:release-v6.0
+  variables:
+    TARGET: "esp32s3"
+
+# The ESP32 RTC store sizes (3072/2048 bytes). The ESP32 itself has no emulator.
+unit_test_emu_esp32s3_rtc_small_idf_v6.0:
+  extends: .emu_unit_test_template
+  image: espressif/idf:release-v6.0
+  variables:
+    TARGET: "esp32s3"
+    SDKCONFIG_CI: "sdkconfig.ci.rtc_small"
 
 unit_test_linux:
   # Only exercises CONFIG_DIAG_DATA_STORE_RAM — the RTC-store code path is
