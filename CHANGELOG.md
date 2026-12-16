@@ -29,6 +29,23 @@
 - esp_diagnostics: The PSRAM heap metric `ext_min_free_ever` is now `ext_min_free`. The old key was cut in data points, so its data never matched its metadata.
 - esp_diagnostics: Report the Wi-Fi SSID by its length. A 32-byte SSID has no NUL and was read past its field. It is kept as 31 characters. An SSID with length 0 is reported empty.
 - esp_diagnostics: An SSID change to a prefix of the old SSID is now reported.
+- esp_insights: A late ack does not release critical data that was not sent yet.
+  - The send timeout forgets the message, so a late ack for it is ignored. A timeout callback that runs late, after the next message is sent, leaves that message alone.
+  - A data ack is applied once, because msg ids are reused.
+- esp_insights: A send-failed event ends the data send only when it is for the data message.
+- esp_insights: A send requested while one is in progress, such as on a low-memory event, runs when that send ends.
+- esp_insights: A boot or config message still unacked after the 30 s send timeout is sent again.
+- esp_insights: The config report after a command is not sent again on every reporting run. A failed send is retried.
+- esp_insights: Fix the build with command-response enabled and both metrics and variables disabled.
+- esp_insights: The HTTPS transport returns -1 on error, not an `esp_err_t` that callers read as a msg id.
+- esp_insights: Handle a send-failed event without event data.
+- esp_diag_data_store: Post the low-memory event once while free space is below the watermark, not on every write.
+  - Each release or discard arms it again. While the store stays below the watermark, the next write posts it once more, so a consumer drains until the store recovers.
+  - A failed post arms it again. A critical write that fails for lack of space posts it again, so a consumer that missed it still drains the store.
+  - Code that subscribes to this event gets one event per crossing and one after each drain, instead of one per write.
+- esp_diag_data_store: Post the write-fail event with the caller's data length, and post events with the lock released.
+- esp_diag_data_store: Close the NVS handle used for the boot counter. A missing boot count keeps the generation id.
+- esp_diag_data_store: Limit `RAM_STORE_DATA_SIZE` to 32767, since buffer offsets are 16 bits wide. A larger value never worked. Such a config now gets the default 6144: set it explicitly.
 
 ## 08-Dec-2026 (CBOR Encoder Overflow Fix)
 

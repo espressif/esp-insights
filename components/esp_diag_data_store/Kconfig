@@ -65,11 +65,13 @@ menu "Diagnostics data store"
         depends on DIAG_DATA_STORE_RAM
 
         config RAM_STORE_DATA_SIZE
-            int "RTC store data size"
+            int "RAM store data size"
             default 6144
+            range 512 32767
             help
                 The data store is divided into two parts to store critical and non-critical data.
                 This option configures the total size of data store.
+                Buffer offsets are 16 bits wide, so the size is limited to 32767 bytes.
 
         config RAM_STORE_CRITICAL_DATA_SIZE
             int "Maximum size of critical data store"
