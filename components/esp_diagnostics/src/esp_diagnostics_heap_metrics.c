@@ -9,6 +9,7 @@
 #include <esp_idf_version.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/timers.h>
+#include <freertos/task.h>
 #include "sdkconfig.h"
 
 #include <esp_rmaker_work_queue.h>
@@ -116,16 +117,51 @@ static void heap_timer_cb(TimerHandle_t handle)
     esp_rmaker_work_queue_add_task(heap_metrics_dump_cb, NULL);
 }
 
+/* The last allocation failure, reported later from the work queue */
+static struct {
+    volatile bool pending;
+    size_t size;
+    const char *func;
+    char task[configMAX_TASK_NAME_LEN];
+} s_alloc_fail;
+
+static void alloc_failed_report_cb(void *arg)
+{
+    if (s_priv_data.init) {
+        esp_diag_heap_metrics_dump();
+#ifndef CONFIG_ESP_INSIGHTS_META_VERSION_10
+        esp_diag_metrics_report_uint(METRICS_TAG, KEY_ALLOC_FAIL, s_alloc_fail.size);
+#else
+        esp_diag_metrics_add_uint(KEY_ALLOC_FAIL, s_alloc_fail.size);
+#endif
+        ESP_DIAG_EVENT(METRICS_TAG, KEY_ALLOC_FAIL " size:0x%x func:%s task:%s", s_alloc_fail.size,
+                       s_alloc_fail.func ? s_alloc_fail.func : "", s_alloc_fail.task);
+    }
+    /* Clear it last: an allocation that fails while reporting is not reported again */
+    s_alloc_fail.pending = false;
+}
+
+/* This runs inside the failed allocation, in any task and possibly with
+ * locks held, such as the data store lock while it posts an event. Reporting
+ * here could recurse or deadlock, so only record it and report from the work queue.
+ */
 static void alloc_failed_hook(size_t size, uint32_t caps, const char *func)
 {
-    esp_diag_heap_metrics_dump();
-#ifndef CONFIG_ESP_INSIGHTS_META_VERSION_10
-    esp_diag_metrics_report_uint(METRICS_TAG, KEY_ALLOC_FAIL, size);
-#else
-    esp_diag_metrics_add_uint(KEY_ALLOC_FAIL, size);
-#endif
-
-    ESP_DIAG_EVENT(METRICS_TAG, KEY_ALLOC_FAIL " size:0x%x func:%s", size, func);
+    /* The check and set of `pending` is not atomic across cores. Two failures at once
+     * can queue two reports, which is harmless.
+     */
+    if (!s_priv_data.init || s_alloc_fail.pending || xPortInIsrContext() ||
+            xTaskGetSchedulerState() != taskSCHEDULER_RUNNING) {
+        return;
+    }
+    s_alloc_fail.pending = true;
+    s_alloc_fail.size = size;
+    s_alloc_fail.func = func;
+    /* The report runs in the work queue task, so keep the name of the task that failed */
+    strlcpy(s_alloc_fail.task, pcTaskGetName(NULL), sizeof(s_alloc_fail.task));
+    if (esp_rmaker_work_queue_add_task(alloc_failed_report_cb, NULL) != ESP_OK) {
+        s_alloc_fail.pending = false;
+    }
 }
 
 esp_err_t esp_diag_heap_metrics_init(void)
@@ -133,8 +169,18 @@ esp_err_t esp_diag_heap_metrics_init(void)
     if (s_priv_data.init) {
         return ESP_ERR_INVALID_STATE;
     }
+    s_priv_data.handle = xTimerCreate("heap_metrics", SEC2TICKS(DEFAULT_POLLING_INTERVAL),
+                                      pdTRUE, NULL, heap_timer_cb);
+    if (!s_priv_data.handle) {
+        return ESP_ERR_NO_MEM;
+    }
+    /* A report queued before a deinit may have been dropped with its flag set */
+    s_alloc_fail.pending = false;
+    /* There is no way to unregister this hook, so it checks `init` itself */
     esp_err_t err = heap_caps_register_failed_alloc_callback(alloc_failed_hook);
     if (err != ESP_OK) {
+        xTimerDelete(s_priv_data.handle, portMAX_DELAY);
+        s_priv_data.handle = NULL;
         return err;
     }
     esp_diag_metrics_register(METRICS_TAG, KEY_ALLOC_FAIL, "Malloc fail", METRICS_TAG, ESP_DIAG_DATA_TYPE_UINT);
@@ -171,11 +217,7 @@ esp_err_t esp_diag_heap_metrics_init(void)
     esp_diag_metrics_add_unit(KEY_LFB, METRICS_UNIT);
     esp_diag_metrics_add_unit(KEY_MIN_FREE, METRICS_UNIT);
 #endif
-    s_priv_data.handle = xTimerCreate("heap_metrics", SEC2TICKS(DEFAULT_POLLING_INTERVAL),
-                                      pdTRUE, NULL, heap_timer_cb);
-    if (s_priv_data.handle) {
-        xTimerStart(s_priv_data.handle, 0);
-    }
+    xTimerStart(s_priv_data.handle, 0);
     s_priv_data.init = true;
 
     // Dump metrics for the first time
@@ -189,10 +231,9 @@ esp_err_t esp_diag_heap_metrics_deinit(void)
     if (!s_priv_data.init) {
         return ESP_ERR_INVALID_STATE;
     }
-    /* Try to delete timer with 10 ticks wait time */
-    if (xTimerDelete(s_priv_data.handle, 10) == pdFALSE) {
-        ESP_LOGW(LOG_TAG, "Failed to delete heap metric timer");
-    }
+    s_priv_data.init = false;   /* stops the alloc failed hook first */
+    /* Wait until the delete is queued: dropping the handle would leave the timer running */
+    xTimerDelete(s_priv_data.handle, portMAX_DELAY);
 #ifdef CONFIG_ESP_INSIGHTS_META_VERSION_10
     esp_diag_metrics_unregister(KEY_ALLOC_FAIL);
 #ifdef CONFIG_ESP32_SPIRAM_SUPPORT

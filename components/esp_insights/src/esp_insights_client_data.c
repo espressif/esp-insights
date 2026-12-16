@@ -40,6 +40,9 @@ static char *esp_insights_get_client_key(void)
 esp_rmaker_mqtt_conn_params_t *esp_insights_get_mqtt_conn_params(void)
 {
     esp_rmaker_mqtt_conn_params_t *mqtt_conn_params = calloc(1, sizeof(esp_rmaker_mqtt_conn_params_t));
+    if (!mqtt_conn_params) {
+        return NULL;
+    }
     if ((mqtt_conn_params->client_key = esp_insights_get_client_key()) == NULL) {
         goto init_err;
     }
@@ -77,6 +80,10 @@ void esp_insights_clean_mqtt_conn_params(esp_rmaker_mqtt_conn_params_t *mqtt_con
         }
         if (mqtt_conn_params->client_key) {
             free(mqtt_conn_params->client_key);
+        }
+        /* client_id comes from esp_rmaker_factory_get() too, so it is ours to free */
+        if (mqtt_conn_params->client_id) {
+            free(mqtt_conn_params->client_id);
         }
     }
 }

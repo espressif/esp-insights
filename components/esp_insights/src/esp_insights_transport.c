@@ -36,12 +36,18 @@ esp_err_t esp_insights_transport_register(esp_insights_transport_config_t *confi
         return ESP_ERR_INVALID_ARG;
     }
     memcpy(&s_priv_data.config, config, sizeof(s_priv_data.config));
-    s_priv_data.init = true;
 
     /* Call transport init */
     if (s_priv_data.config.callbacks.init) {
-        s_priv_data.config.callbacks.init(config->userdata);
+        esp_err_t err = s_priv_data.config.callbacks.init(config->userdata);
+        if (err != ESP_OK) {
+            ESP_LOGE(TAG, "Transport init failed: %s", esp_err_to_name(err));
+            memset(&s_priv_data, 0, sizeof(s_priv_data));
+            /* ESP_ERR_INVALID_STATE means "already registered" to the caller */
+            return err == ESP_ERR_INVALID_STATE ? ESP_FAIL : err;
+        }
     }
+    s_priv_data.init = true;
     return ESP_OK;
 }
 

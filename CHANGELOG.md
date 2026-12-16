@@ -8,6 +8,18 @@
   - An incomplete conversion at the end of the format is ignored.
 - esp_diagnostics: `esp_diag_log_hook_init()` rejects a NULL config or callback.
 - esp_diagnostics: Add `esp_diag_log_hook_deinit()`, so the log hook can be initialized again.
+- esp_diagnostics: Report a heap allocation failure from the work queue, not from inside the failed allocation.
+  - Reporting inside the allocation could deadlock when the failing task held the data store lock.
+  - The event names the task whose allocation failed.
+  - An allocation that fails while the report runs is not reported again.
+  - Failures while a report is pending are merged into that report, and the heap metrics in it are read when it runs, not at the failure.
+- esp_diagnostics: Heap and Wi-Fi metrics init fails if its timer cannot be created. Deinit waits until the timer delete is queued.
+- esp_diagnostics: A very long metrics interval no longer overflows to a 0-tick timer period, which asserted.
+- esp_insights: Bound every length when encoding a log record read back from RTC memory. Encode `INT_MIN` arguments correctly.
+- esp_insights: `esp_insights_transport_register()` returns the transport init error and registers nothing. An `ESP_ERR_INVALID_STATE` from the init is returned as `ESP_FAIL`, because it means "already registered" to callers.
+- esp_insights: `esp_insights_init()` fails and collects nothing when the transport init fails, for example with an empty HTTPS host. Before, it returned `ESP_OK`.
+- esp_insights: Check the MQTT connection parameter allocation and clean up when factory init fails.
+- esp_insights: `esp_insights_cmd_resp_enable()` returns `ESP_ERR_NOT_SUPPORTED` when command-response is not built in. `esp_insights_init()` then logs no error.
 
 ## 08-Dec-2026 (CBOR Encoder Overflow Fix)
 

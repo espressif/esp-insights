@@ -769,12 +769,12 @@ enable_err:
 #else /* CONFIG_ESP_INSIGHTS_CMD_RESP_ENABLED */
 esp_err_t esp_insights_cmd_resp_init(void)
 {
-    return ESP_FAIL;
+    return ESP_ERR_NOT_SUPPORTED;
 }
 
 esp_err_t esp_insights_cmd_resp_enable(void) {
-    ESP_LOGE(TAG, "Please enable CONFIG_ESP_INSIGHTS_CMD_RESP_ENABLED=y, line %d", __LINE__);
-    return ESP_FAIL;
+    ESP_LOGW(TAG, "Please enable CONFIG_ESP_INSIGHTS_CMD_RESP_ENABLED=y");
+    return ESP_ERR_NOT_SUPPORTED;
 }
 
 #endif /* CONFIG_ESP_INSIGHTS_CMD_RESP_ENABLED */
