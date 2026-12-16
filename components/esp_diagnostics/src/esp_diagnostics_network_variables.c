@@ -132,6 +132,31 @@ static void diag_register_more_wifi_vars()
 }
 #endif
 
+/* The SSID in Wi-Fi events is not NUL-terminated when it is 32 bytes long */
+static void report_ssid(const uint8_t *ssid, size_t len)
+{
+    if (len > sizeof(((wifi_event_sta_connected_t *)0)->ssid)) {
+        len = sizeof(((wifi_event_sta_connected_t *)0)->ssid);
+    }
+    /* a val_sz of 0 means "up to a NUL", which would read stale bytes */
+    if (len == 0) {
+        ssid = (const uint8_t *) "";
+    }
+#ifdef CONFIG_ESP_INSIGHTS_META_VERSION_10
+    esp_diag_variable_add(ESP_DIAG_DATA_TYPE_STR, KEY_SSID, ssid, len, esp_diag_timestamp_get());
+#else
+    esp_diag_variable_report(ESP_DIAG_DATA_TYPE_STR, TAG_WIFI, KEY_SSID, ssid, len, esp_diag_timestamp_get());
+#endif
+}
+
+static bool ssid_changed(const wifi_event_sta_connected_t *prev, const wifi_event_sta_connected_t *cur)
+{
+    if (prev->ssid_len != cur->ssid_len || cur->ssid_len > sizeof(cur->ssid)) {
+        return true;
+    }
+    return memcmp(prev->ssid, cur->ssid, cur->ssid_len) != 0;
+}
+
 static void evt_handler(void *arg, esp_event_base_t evt_base, int32_t evt_id, void *evt_data)
 {
     if (evt_base == WIFI_EVENT) {
@@ -141,8 +166,8 @@ static void evt_handler(void *arg, esp_event_base_t evt_base, int32_t evt_id, vo
                 s_priv_data.wifi_connected = true;
                 wifi_event_sta_connected_t *data = evt_data;
 #ifdef CONFIG_ESP_INSIGHTS_META_VERSION_10
-                if (strncmp((char *)s_priv_data.prev_sta_data.ssid, (char *)data->ssid, data->ssid_len) != 0) {
-                    esp_diag_variable_add_str(KEY_SSID, (char *)data->ssid);
+                if (ssid_changed(&s_priv_data.prev_sta_data, data)) {
+                    report_ssid(data->ssid, data->ssid_len);
                 }
                 if (!bssid_matched(s_priv_data.prev_sta_data.bssid, data->bssid)) {
                     esp_diag_variable_add_mac(KEY_BSSID, data->bssid);
@@ -154,8 +179,8 @@ static void evt_handler(void *arg, esp_event_base_t evt_base, int32_t evt_id, vo
                     esp_diag_variable_add_uint(KEY_AUTHMODE, data->authmode);
                 }
 #else
-                if (strncmp((char *)s_priv_data.prev_sta_data.ssid, (char *)data->ssid, data->ssid_len) != 0) {
-                    esp_diag_variable_report_str(TAG_WIFI, KEY_SSID, (char *)data->ssid);
+                if (ssid_changed(&s_priv_data.prev_sta_data, data)) {
+                    report_ssid(data->ssid, data->ssid_len);
                 }
                 if (!bssid_matched(s_priv_data.prev_sta_data.bssid, data->bssid)) {
                     esp_diag_variable_report_mac(TAG_WIFI, KEY_BSSID, data->bssid);
@@ -269,18 +294,20 @@ esp_err_t esp_diag_network_variables_init(void)
     /* If wifi is not connected then wifi details are recorded in event handler */
     if (esp_wifi_sta_get_ap_info(&ap_info) == ESP_OK) {
         /* If wifi is connected then record the wifi details */
-        strlcpy((char*) s_priv_data.prev_sta_data.ssid, (char*) ap_info.ssid, sizeof(s_priv_data.prev_sta_data.ssid));
+        /* ap_info.ssid is NUL-terminated, the event SSID is not */
+        s_priv_data.prev_sta_data.ssid_len = strnlen((char *) ap_info.ssid, sizeof(s_priv_data.prev_sta_data.ssid));
+        memcpy(s_priv_data.prev_sta_data.ssid, ap_info.ssid, s_priv_data.prev_sta_data.ssid_len);
         memcpy(s_priv_data.prev_sta_data.bssid, ap_info.bssid, sizeof(s_priv_data.prev_sta_data.bssid));
         s_priv_data.prev_sta_data.channel = ap_info.primary;
         s_priv_data.prev_sta_data.authmode = ap_info.authmode;
         s_priv_data.wifi_connected = true;
 #ifdef CONFIG_ESP_INSIGHTS_META_VERSION_10
-        esp_diag_variable_add_str(KEY_SSID, (char *)ap_info.ssid);
+        report_ssid(s_priv_data.prev_sta_data.ssid, s_priv_data.prev_sta_data.ssid_len);
         esp_diag_variable_add_mac(KEY_BSSID, ap_info.bssid);
         esp_diag_variable_add_int(KEY_CHANNEL, ap_info.primary);
         esp_diag_variable_add_uint(KEY_AUTHMODE, ap_info.authmode);
 #else
-        esp_diag_variable_report_str(TAG_WIFI, KEY_SSID, (char *)ap_info.ssid);
+        report_ssid(s_priv_data.prev_sta_data.ssid, s_priv_data.prev_sta_data.ssid_len);
         esp_diag_variable_report_mac(TAG_WIFI, KEY_BSSID, ap_info.bssid);
         esp_diag_variable_report_int(TAG_WIFI, KEY_CHANNEL, ap_info.primary);
         esp_diag_variable_report_uint(TAG_WIFI, KEY_AUTHMODE, ap_info.authmode);

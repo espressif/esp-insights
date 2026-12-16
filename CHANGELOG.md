@@ -20,6 +20,15 @@
 - esp_insights: `esp_insights_init()` fails and collects nothing when the transport init fails, for example with an empty HTTPS host. Before, it returned `ESP_OK`.
 - esp_insights: Check the MQTT connection parameter allocation and clean up when factory init fails.
 - esp_insights: `esp_insights_cmd_resp_enable()` returns `ESP_ERR_NOT_SUPPORTED` when command-response is not built in. `esp_insights_init()` then logs no error.
+- esp_diagnostics: Bound the value copy when reporting a metric or variable.
+  - A non-string value larger than the value field is rejected with `ESP_ERR_INVALID_ARG`. It used to overflow a stack copy.
+  - A string is copied up to `val_sz` bytes or a NUL, and cut to 31 characters. A direct caller of `esp_diag_metrics_report()`, `esp_diag_variable_report()` or their `_add` forms should pass `strlen()` as `val_sz` for a string. A `val_sz` of 0 still copies the whole string. A pointer size would cut it.
+  - For the other types, `val_sz` must be at most 8 bytes. A larger one used to be accepted, but only 8 bytes were sent.
+  - `*_report_str()` and `*_add_str()` reject a NULL string.
+- esp_diagnostics: Registering a metric or variable warns when its key, or its tag with metadata 2.0, is longer than 15 characters. Data points carry only 15 characters, so their data would not match the metadata.
+- esp_diagnostics: The PSRAM heap metric `ext_min_free_ever` is now `ext_min_free`. The old key was cut in data points, so its data never matched its metadata.
+- esp_diagnostics: Report the Wi-Fi SSID by its length. A 32-byte SSID has no NUL and was read past its field. It is kept as 31 characters. An SSID with length 0 is reported empty.
+- esp_diagnostics: An SSID change to a prefix of the old SSID is now reported.
 
 ## 08-Dec-2026 (CBOR Encoder Overflow Fix)
 
