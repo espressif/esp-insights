@@ -1,5 +1,7 @@
 ## [Unreleased]
 
+## 17-Dec-2026 (esp_insights 1.4.0, esp_diagnostics 1.4.0, esp_diag_data_store 1.2.0)
+
 - esp_insights: Allow `ESP_INSIGHTS_COREDUMP_ENABLE` on ESP-IDF v6.0 and later. It depended on `ESP_COREDUMP_DATA_FORMAT_ELF`, which v6.0 removed along with the binary core dump format, so the option could not be enabled and no crash summary reached Insights. It now depends on a core dump to flash that is not in the binary format.
 - esp_diagnostics: Fix the TLV log argument parser.
   - `%%` consumed an argument, and a `*` width or precision did not. Later arguments were read from the wrong slots, so a `%s` could crash.
@@ -73,7 +75,7 @@
 - esp_insights: `esp_insights_send_data()` returns `ESP_ERR_INVALID_STATE` when Insights is not enabled.
 - esp_diag_data_store: Deinit takes both locks and keeps them, so a waiting writer never uses a deleted lock. `rtc_store_critical_data_read_and_release()` releases the bytes read.
 - esp_diag_data_store: The checks that depend on the reset reason run once per boot. Initialising the store again in the same boot keeps its data.
-- esp_insights needs the esp_diagnostics and esp_diag_data_store of the same release: it calls `esp_diag_log_hook_deinit()` and relies on the data store init fix.
+- esp_insights requires esp_diagnostics ^1.4.0 (1.4.0 or a later 1.x, for `esp_diag_log_hook_deinit()`) and esp_diag_data_store ~1.2.0.
 - esp_insights: Reject a command payload that is malformed, nested more than 8 levels deep or contains a CBOR tag, before it is parsed. tinycbor recurses once per nesting level, so a deeply nested payload overflowed the stack. Its pretty printer also recurses once per tag.
 - esp_insights: The CBOR debug dump (`CONFIG_ESP_INSIGHTS_DEBUG_ENABLED`) uses tinycbor's pretty printer. The old dump freed the same iterator twice on a malformed payload, and did not check its allocations.
 

@@ -47,9 +47,7 @@ menu "Diagnostics data store"
             help
                 RTC data store is divided into two parts to store critical and non-critical data.
                 This option configures the total size of data store.
-                NOTE: On ESP32 devices, from esp-idf release v4.3 and onwards we can use all 8K RTC memory,
-                so max range is specified as 7K. On releases before v4.3 we can only access maximum 4K RTC memory and
-                RTC store uses few bytes for its operation so default for ESP32 is set to 3K.
+                The maximum is 7K. The RTC store also keeps a few bytes of its own state in RTC memory.
 
         config RTC_STORE_CRITICAL_DATA_SIZE
             int "Maximum size of critical data store"

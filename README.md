@@ -2,6 +2,8 @@
 
 ESP Insights is a remote diagnostics solution that allows users to remotely monitor the health of ESP devices in the field.
 
+> **Note:** ESP Insights supports ESP-IDF v5.1 and later. For ESP-IDF 4.x, use the [idf_4_x_compat](https://github.com/espressif/esp-insights/tree/idf_4_x_compat) branch.
+
 ## Introduction
 
 Developers normally prefer debugging issues by physically probing them using gdb or observing the logs. This surely helps debug issues, but there are often cases wherein issues are seen only in specific environments under specific conditions. Even things like casings and placement of the product can affect the behaviour. A few examples are
