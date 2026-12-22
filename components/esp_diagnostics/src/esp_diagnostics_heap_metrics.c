@@ -25,12 +25,12 @@
 #define KEY_FREE           "free"
 #define KEY_MIN_FREE       "min_free_ever"
 #define KEY_LFB            "lfb"
-#ifdef CONFIG_ESP32_SPIRAM_SUPPORT
+#ifdef CONFIG_SPIRAM
 #define KEY_EXT_FREE       "ext_free"
 #define KEY_EXT_LFB        "ext_lfb"
 /* At most 15 characters, the key size of a data point */
 #define KEY_EXT_MIN_FREE   "ext_min_free"
-#endif /* CONFIG_ESP32_SPIRAM_SUPPORT */
+#endif /* CONFIG_SPIRAM */
 
 #define PATH_HEAP_INTERNAL "heap.internal"
 #define PATH_HEAP_EXTERNAL "heap.external"
@@ -67,7 +67,7 @@ esp_err_t esp_diag_heap_metrics_dump(void)
                         "Failed to add heap metric key:" KEY_MIN_FREE);
 
     ESP_LOGI(LOG_TAG, KEY_FREE ":0x%" PRIx32 " " KEY_LFB ":0x%" PRIx32 " " KEY_MIN_FREE ":0x%" PRIx32, free, lfb, min_free_ever);
-#ifdef CONFIG_ESP32_SPIRAM_SUPPORT
+#ifdef CONFIG_SPIRAM
     free = heap_caps_get_free_size(MALLOC_CAP_SPIRAM);
     lfb = heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM);
     min_free_ever = heap_caps_get_minimum_free_size(MALLOC_CAP_SPIRAM);
@@ -80,7 +80,7 @@ esp_err_t esp_diag_heap_metrics_dump(void)
                         "Failed to add heap metric key:" KEY_EXT_MIN_FREE);
 
     ESP_LOGI(LOG_TAG, KEY_EXT_FREE ":0x%" PRIx32 " " KEY_EXT_LFB ":0x%" PRIx32 " " KEY_EXT_MIN_FREE ":0x%" PRIx32, free, lfb, min_free_ever);
-#endif /* CONFIG_ESP32_SPIRAM_SUPPORT */
+#endif /* CONFIG_SPIRAM */
 #else
     RET_ON_ERR_WITH_LOG(esp_diag_metrics_add_uint(KEY_FREE, free), ESP_LOG_WARN, LOG_TAG,
                         "Failed to add heap metric key:" KEY_FREE);
@@ -90,7 +90,7 @@ esp_err_t esp_diag_heap_metrics_dump(void)
                         "Failed to add heap metric key:" KEY_MIN_FREE);
 
     ESP_LOGI(LOG_TAG, KEY_FREE ":0x%"PRIx32" " KEY_LFB ":0x%"PRIx32" " KEY_MIN_FREE ":0x%"PRIx32, free, lfb, min_free_ever);
-#ifdef CONFIG_ESP32_SPIRAM_SUPPORT
+#ifdef CONFIG_SPIRAM
     free = heap_caps_get_free_size(MALLOC_CAP_SPIRAM);
     lfb = heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM);
     min_free_ever = heap_caps_get_minimum_free_size(MALLOC_CAP_SPIRAM);
@@ -103,7 +103,7 @@ esp_err_t esp_diag_heap_metrics_dump(void)
                         "Failed to add heap metric key:" KEY_EXT_MIN_FREE);
 
     ESP_LOGI(LOG_TAG, KEY_EXT_FREE ":0x%"PRIx32" " KEY_EXT_LFB ":0x%"PRIx32" " KEY_EXT_MIN_FREE ":0x%"PRIx32, free, lfb, min_free_ever);
-#endif /* CONFIG_ESP32_SPIRAM_SUPPORT */
+#endif /* CONFIG_SPIRAM */
 #endif
     return ESP_OK;
 }
@@ -191,7 +191,7 @@ esp_err_t esp_diag_heap_metrics_init(void)
     esp_diag_metrics_add_unit(KEY_ALLOC_FAIL, METRICS_UNIT);
 #endif
 
-#ifdef CONFIG_ESP32_SPIRAM_SUPPORT
+#ifdef CONFIG_SPIRAM
     esp_diag_metrics_register(METRICS_TAG, KEY_EXT_FREE, "External free heap", PATH_HEAP_EXTERNAL, ESP_DIAG_DATA_TYPE_UINT);
     esp_diag_metrics_register(METRICS_TAG, KEY_EXT_LFB, "External largest free block", PATH_HEAP_EXTERNAL, ESP_DIAG_DATA_TYPE_UINT);
     esp_diag_metrics_register(METRICS_TAG, KEY_EXT_MIN_FREE, "External minimum free size", PATH_HEAP_EXTERNAL, ESP_DIAG_DATA_TYPE_UINT);
@@ -204,7 +204,7 @@ esp_err_t esp_diag_heap_metrics_init(void)
     esp_diag_metrics_add_unit(KEY_EXT_LFB, METRICS_UNIT);
     esp_diag_metrics_add_unit(KEY_EXT_MIN_FREE, METRICS_UNIT);
 #endif
-#endif /* CONFIG_ESP32_SPIRAM_SUPPORT */
+#endif /* CONFIG_SPIRAM */
 
     esp_diag_metrics_register(METRICS_TAG, KEY_FREE, "Free heap", PATH_HEAP_INTERNAL, ESP_DIAG_DATA_TYPE_UINT);
     esp_diag_metrics_register(METRICS_TAG, KEY_LFB, "Largest free block", PATH_HEAP_INTERNAL, ESP_DIAG_DATA_TYPE_UINT);
@@ -237,7 +237,7 @@ esp_err_t esp_diag_heap_metrics_deinit(void)
     xTimerDelete(s_priv_data.handle, portMAX_DELAY);
 #ifdef CONFIG_ESP_INSIGHTS_META_VERSION_10
     esp_diag_metrics_unregister(KEY_ALLOC_FAIL);
-#ifdef CONFIG_ESP32_SPIRAM_SUPPORT
+#ifdef CONFIG_SPIRAM
     esp_diag_metrics_unregister(KEY_EXT_FREE);
     esp_diag_metrics_unregister(KEY_EXT_LFB);
     esp_diag_metrics_unregister(KEY_EXT_MIN_FREE);
@@ -247,7 +247,7 @@ esp_err_t esp_diag_heap_metrics_deinit(void)
     esp_diag_metrics_unregister(KEY_MIN_FREE);
 #else
     esp_diag_metrics_unregister(METRICS_TAG, KEY_ALLOC_FAIL);
-#ifdef CONFIG_ESP32_SPIRAM_SUPPORT
+#ifdef CONFIG_SPIRAM
     esp_diag_metrics_unregister(METRICS_TAG, KEY_EXT_FREE);
     esp_diag_metrics_unregister(METRICS_TAG, KEY_EXT_LFB);
     esp_diag_metrics_unregister(METRICS_TAG, KEY_EXT_MIN_FREE);
