@@ -14,9 +14,11 @@
 #include <freertos/semphr.h>
 #include <unity.h>
 #include <esp_rmaker_work_queue.h>
+#include <esp_rmaker_common_events.h>
 #include <esp_diagnostics.h>
 #include <esp_diag_data_store.h>
 #include <esp_insights.h>
+#include <esp_insights_internal.h>
 #include "test_fake_wifi.h"
 
 #if CONFIG_ESP_INSIGHTS_ENABLED
@@ -200,6 +202,54 @@ TEST_CASE("insights send: a send queued before a deinit does not block the next 
 
     send_teardown();
     TEST_ASSERT_EQUAL_MESSAGE(room - 1, left, "a low memory event queued no send after the deinit");
+}
+
+/* Posts what the MQTT glue in rmaker_common posts when MQTT connects */
+static void post_mqtt_connected(void)
+{
+    esp_event_post(RMAKER_COMMON_EVENT, RMAKER_MQTT_EVENT_CONNECTED, NULL, 0, portMAX_DELAY);
+}
+
+TEST_CASE("insights send: the boot message is sent when MQTT connects", "[esp_insights][send]")
+{
+    enable_with_fake_transport(false);
+    int dropped = s_calls;
+    int room = queue_room();
+
+    /* the next periodic send is a minute away */
+    hold_queue();
+    for (int i = 0; i < 16; i++) {
+        post_mqtt_connected();
+    }
+    vTaskDelay(pdMS_TO_TICKS(50));
+    int left = fill_queue();
+    s_up = true;
+    release_queue(left + 1);
+    int boot_sends = s_boot_sends;
+    printf("dropped %d, boot sends %d, room %d, after the connects %d\n", dropped, boot_sends, room, left);
+
+    send_teardown();
+    TEST_ASSERT_GREATER_THAN_MESSAGE(0, dropped, "enable did not try to send");
+    TEST_ASSERT_EQUAL_MESSAGE(1, boot_sends, "the boot message was not sent on connect");
+    TEST_ASSERT_EQUAL_MESSAGE(room - 1, left, "connects queued more than one send");
+}
+
+TEST_CASE("insights send: an MQTT reconnect with nothing dropped queues no send", "[esp_insights][send]")
+{
+    enable_with_fake_transport(true);
+    int boot_sends = s_boot_sends;
+    int room = queue_room();
+
+    hold_queue();
+    post_mqtt_connected();
+    vTaskDelay(pdMS_TO_TICKS(50));
+    int left = fill_queue();
+    release_queue(left + 1);
+    printf("boot sends %d, room %d, after the connect %d\n", boot_sends, room, left);
+
+    send_teardown();
+    TEST_ASSERT_EQUAL_MESSAGE(1, boot_sends, "enable did not send the boot message");
+    TEST_ASSERT_EQUAL_MESSAGE(room, left, "a reconnect queued a send with nothing to send");
 }
 
 #endif /* CONFIG_ESP_INSIGHTS_ENABLED */

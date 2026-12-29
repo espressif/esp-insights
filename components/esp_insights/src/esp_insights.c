@@ -26,6 +26,7 @@
 #include <esp_rmaker_utils.h>
 #include <esp_rmaker_factory.h>
 #include <esp_rmaker_work_queue.h>
+#include <esp_rmaker_common_events.h>
 #include <esp_insights.h>
 #include <esp_insights_internal.h>
 
@@ -339,9 +340,9 @@ static esp_err_t esp_insights_register_periodic_handler(esp_rmaker_work_fn_t wor
     if (queued) {
         return ESP_OK;
     }
-    /* Rainmaker work queue execution start after MQTT connection is established,
-     * esp_insights_first_call() will be executed after MQTT connection is established.
-     * It add the work_fn to the queue and start the periodic timer.
+    /* esp_insights_first_call() adds work_fn to the queue and starts the periodic
+     * timer. The work queue can run it before MQTT connects, as in RainMaker apps.
+     * A send that MQTT drops then goes out when MQTT connects.
      */
     esp_err_t ret = esp_rmaker_work_queue_add_task(esp_insights_first_call, s_periodic_insights_entry);
     if (ret != ESP_OK) {
@@ -798,6 +799,29 @@ static void insights_periodic_handler(void *priv_data)
     send_insights_data();
 }
 
+/* The MQTT glue in rmaker_common drops a publish while it connects. This covers
+ * every transport that publishes through it, such as the built-in MQTT transport
+ * and the one in RainMaker apps.
+ */
+static void mqtt_event_handler(void *arg, esp_event_base_t event_base,
+                               int32_t event_id, void *event_data)
+{
+    if (event_base != RMAKER_COMMON_EVENT || event_id != RMAKER_MQTT_EVENT_CONNECTED) {
+        return;
+    }
+    /* Send only what a dropped publish left behind. A reconnect alone keeps the
+     * periodic interval.
+     */
+    xSemaphoreTake(s_insights_data.data_lock, portMAX_DELAY);
+    bool owed = s_insights_data.enabled && s_insights_data.boot_msg_id == -1;
+    xSemaphoreGive(s_insights_data.data_lock);
+    /* One queued send at most, shared with the low memory events */
+    if (owed && queue_send() != ESP_OK) {
+        /* Not a warning: the log hook would store it */
+        ESP_LOGI(TAG, "Work queue full. The data goes out with the next periodic send.");
+    }
+}
+
 esp_err_t esp_insights_send_data(void)
 {
     if (!s_insights_data.enabled) {
@@ -1039,6 +1063,7 @@ static void esp_insights_teardown(void)
     /* Unregister returns only after a running handler has finished */
     esp_event_handler_unregister(INSIGHTS_EVENT, ESP_EVENT_ANY_ID, insights_event_handler);
     esp_event_handler_unregister(ESP_DIAG_DATA_STORE_EVENT, ESP_EVENT_ANY_ID, data_store_event_handler);
+    esp_event_handler_unregister(RMAKER_COMMON_EVENT, RMAKER_MQTT_EVENT_CONNECTED, mqtt_event_handler);
     esp_diag_data_store_deinit();
 }
 
@@ -1247,6 +1272,11 @@ esp_err_t esp_insights_enable(esp_insights_config_t *config)
     err = esp_event_handler_register(ESP_DIAG_DATA_STORE_EVENT, ESP_EVENT_ANY_ID, data_store_event_handler, NULL);
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "Failed to register event handler for DIAG_DATA_STORE_EVENT");
+        goto enable_err;
+    }
+    err = esp_event_handler_register(RMAKER_COMMON_EVENT, RMAKER_MQTT_EVENT_CONNECTED, mqtt_event_handler, NULL);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "Failed to register event handler for RMAKER_COMMON_EVENT");
         goto enable_err;
     }
     err = esp_diag_data_store_init();
