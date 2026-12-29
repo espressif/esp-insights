@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2021-2024 Espressif Systems (Shanghai) CO LTD
+ * SPDX-FileCopyrightText: 2021-2026 Espressif Systems (Shanghai) CO LTD
  *
  * SPDX-License-Identifier: Apache-2.0
  */
@@ -122,6 +122,8 @@ typedef struct {
 #endif
     bool init_done;     /* esp_insights_init() done, until esp_insights_deinit() */
     bool first_call_queued; /* an esp_insights_first_call() is queued and has not run */
+    bool send_queued;   /* a send from queue_send() is queued and has not started */
+    TickType_t send_queued_tick;    /* when send_queued was set */
     bool enabled;       /* insights enable is done */
     bool log_hook_init; /* the log hook was initialised by insights */
     uint32_t cleanup_gen;   /* a queued cleanup runs only if this has not changed since */
@@ -133,6 +135,43 @@ static esp_insights_entry_t s_periodic_entry;
 static esp_insights_entry_t *s_periodic_insights_entry;
 
 static void insights_periodic_handler(void *priv_data);
+
+/* Runs the send that queue_send() queued */
+static void queued_send_handler(void *priv_data)
+{
+    xSemaphoreTake(s_insights_data.data_lock, portMAX_DELAY);
+    s_insights_data.send_queued = false;
+    xSemaphoreGive(s_insights_data.data_lock);
+    insights_periodic_handler(priv_data);
+}
+
+/* Queues a send for an event. Events that come before it starts share it,
+ * so a burst of events adds at most one entry to the work queue.
+ * Whoever deletes the work queue drops the queued send. RainMaker can delete it
+ * without an Insights deinit, so a send queued a timeout ago counts as lost.
+ */
+static esp_err_t queue_send(void)
+{
+    xSemaphoreTake(s_insights_data.data_lock, portMAX_DELAY);
+    TickType_t now = xTaskGetTickCount();
+    bool queue = !s_insights_data.send_queued ||
+                 now - s_insights_data.send_queued_tick > CLOUD_REPORTING_TIMEOUT_TICKS;
+    if (queue) {
+        s_insights_data.send_queued = true;
+        s_insights_data.send_queued_tick = now;
+    }
+    xSemaphoreGive(s_insights_data.data_lock);
+    if (!queue) {
+        return ESP_OK;
+    }
+    esp_err_t err = esp_rmaker_work_queue_add_task(queued_send_handler, NULL);
+    if (err != ESP_OK) {
+        xSemaphoreTake(s_insights_data.data_lock, portMAX_DELAY);
+        s_insights_data.send_queued = false;
+        xSemaphoreGive(s_insights_data.data_lock);
+    }
+    return err;
+}
 
 /* Ends the data send in progress. Must be called with data_lock held.
  * A send requested meanwhile, such as on a low memory event, runs now.
@@ -805,7 +844,7 @@ static void data_store_event_handler(void* arg, esp_event_base_t event_base,
                     event_id == ESP_DIAG_DATA_STORE_EVENT_CRITICAL_DATA_LOW_MEM ? "" : "NON_");
 #endif
             if (is_insights_active() == true) {
-                esp_rmaker_work_queue_add_task(insights_periodic_handler, NULL);
+                queue_send();
             }
             break;
         }
@@ -1047,8 +1086,9 @@ void esp_insights_deinit(void)
         free(s_insights_data.node_id);
         s_insights_data.node_id = NULL;
     }
-    /* The work queue is gone, and so is a first call queued on it */
+    /* The work queue is gone, and so are a first call and a send queued on it */
     s_insights_data.first_call_queued = false;
+    s_insights_data.send_queued = false;
     s_insights_data.init_done = false;
 }
 

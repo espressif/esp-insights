@@ -1,6 +1,7 @@
 ## [Unreleased]
 
 - esp_diagnostics: Report the external heap metrics on every target with PSRAM enabled. They were gated on `CONFIG_ESP32_SPIRAM_SUPPORT`, which ESP-IDF defines only for the ESP32, as the old name of `CONFIG_SPIRAM`.
+- esp_insights: A burst of low memory events queues one send. Each event queued its own send, and a burst could fill the RainMaker work queue.
 
 ## 17-Dec-2026 (esp_insights 1.4.0, esp_diagnostics 1.4.0, esp_diag_data_store 1.2.0)
 

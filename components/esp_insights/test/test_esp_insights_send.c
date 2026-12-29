@@ -1,0 +1,205 @@
+/*
+ * SPDX-FileCopyrightText: 2026 Espressif Systems (Shanghai) CO LTD
+ *
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+#include <string.h>
+#include <esp_err.h>
+#include <esp_event.h>
+#include <esp_netif.h>
+#include <nvs_flash.h>
+#include <freertos/FreeRTOS.h>
+#include <freertos/task.h>
+#include <freertos/semphr.h>
+#include <unity.h>
+#include <esp_rmaker_work_queue.h>
+#include <esp_diagnostics.h>
+#include <esp_diag_data_store.h>
+#include <esp_insights.h>
+#include "test_fake_wifi.h"
+
+#if CONFIG_ESP_INSIGHTS_ENABLED
+
+static esp_insights_config_t s_config = {
+    .log_type = ESP_DIAG_LOG_TYPE_ERROR,
+    .node_id = "send_test",
+};
+
+static void send_setup(void)
+{
+    esp_err_t err = nvs_flash_init();
+    TEST_ASSERT_TRUE(err == ESP_OK || err == ESP_ERR_NVS_NO_FREE_PAGES || err == ESP_ERR_NVS_NEW_VERSION_FOUND);
+    esp_netif_init();
+    err = esp_event_loop_create_default();
+    TEST_ASSERT_TRUE(err == ESP_OK || err == ESP_ERR_INVALID_STATE);
+    /* both are no-ops when the queue already runs */
+    TEST_ASSERT_EQUAL(ESP_OK, esp_rmaker_work_queue_init());
+    TEST_ASSERT_EQUAL(ESP_OK, esp_rmaker_work_queue_start());
+}
+
+/* Lets the work queue run what was queued */
+static void settle(void)
+{
+    vTaskDelay(pdMS_TO_TICKS(200));
+}
+
+/* Ends a test. The data is dropped: the RTC store keeps it across a soft reset. */
+static void send_teardown(void)
+{
+    test_fake_wifi_set(false);
+    esp_diag_data_discard_data();
+    esp_insights_disable();
+    settle();
+    esp_insights_transport_unregister();
+}
+
+/* Holds the work queue: work queued after this runs only once it is released */
+static SemaphoreHandle_t s_hold;
+
+static void hold_work(void *arg)
+{
+    xSemaphoreTake(s_hold, portMAX_DELAY);
+}
+
+static void hold_queue(void)
+{
+    s_hold = xSemaphoreCreateBinary();
+    TEST_ASSERT_NOT_NULL(s_hold);
+    TEST_ASSERT_EQUAL(ESP_OK, esp_rmaker_work_queue_add_task(hold_work, NULL));
+    vTaskDelay(pdMS_TO_TICKS(20));  /* let the queue task start it */
+}
+
+static void release_queue(int holders)
+{
+    for (int i = 0; i < holders; i++) {
+        xSemaphoreGive(s_hold);
+        vTaskDelay(pdMS_TO_TICKS(20));
+    }
+    settle();
+    vSemaphoreDelete(s_hold);
+    s_hold = NULL;
+}
+
+/* Fills the held work queue and returns the number of free entries it had.
+ * Release it with release_queue(n + 1).
+ */
+static int fill_queue(void)
+{
+    int n = 0;
+    while (n < 64 && esp_rmaker_work_queue_add_task(hold_work, NULL) == ESP_OK) {
+        n++;
+    }
+    return n;
+}
+
+/* Free entries in the work queue, with nothing else queued */
+static int queue_room(void)
+{
+    hold_queue();
+    int room = fill_queue();
+    release_queue(room + 1);
+    return room;
+}
+
+/* A transport that drops every send until s_up is set, like the MQTT glue
+ * while it connects
+ */
+static bool s_up;
+static int s_calls;
+static int s_boot_sends;
+
+static int fake_data_send(void *data, size_t len)
+{
+    s_calls++;
+    if (!s_up) {
+        return -1;
+    }
+    /* Only the boot message has the chip revision */
+    const char *key = "chip_rev";
+    size_t n = strlen(key);
+    for (size_t i = 0; i + n <= len; i++) {
+        if (memcmp((uint8_t *) data + i, key, n) == 0) {
+            s_boot_sends++;
+            break;
+        }
+    }
+    return 0;
+}
+
+static void enable_with_fake_transport(bool up)
+{
+    send_setup();
+    esp_insights_transport_config_t transport = {
+        .callbacks.data_send = fake_data_send,
+    };
+    s_up = up;
+    s_calls = 0;
+    s_boot_sends = 0;
+    TEST_ASSERT_EQUAL(ESP_OK, esp_insights_transport_register(&transport));
+    test_fake_wifi_set(true);
+    TEST_ASSERT_EQUAL(ESP_OK, esp_insights_enable(&s_config));
+    settle();
+}
+
+TEST_CASE("insights send: a burst of low memory events queues one send", "[esp_insights][send]")
+{
+    enable_with_fake_transport(true);
+    int room = queue_room();
+
+    hold_queue();
+    for (int i = 0; i < 16; i++) {
+        esp_event_post(ESP_DIAG_DATA_STORE_EVENT, ESP_DIAG_DATA_STORE_EVENT_CRITICAL_DATA_LOW_MEM,
+                       NULL, 0, portMAX_DELAY);
+    }
+    vTaskDelay(pdMS_TO_TICKS(50));
+    int left = fill_queue();
+    release_queue(left + 1);
+    printf("room %d, after the events %d\n", room, left);
+
+    send_teardown();
+    TEST_ASSERT_GREATER_THAN(2, room);
+    TEST_ASSERT_EQUAL_MESSAGE(room - 1, left, "low memory events queued more than one send");
+}
+
+/* Free entries the work queue has left after one low memory event */
+static int room_after_low_mem_event(void)
+{
+    hold_queue();
+    esp_event_post(ESP_DIAG_DATA_STORE_EVENT, ESP_DIAG_DATA_STORE_EVENT_CRITICAL_DATA_LOW_MEM,
+                   NULL, 0, portMAX_DELAY);
+    vTaskDelay(pdMS_TO_TICKS(50));
+    int left = fill_queue();
+    release_queue(left + 1);
+    return left;
+}
+
+TEST_CASE("insights send: a send queued before a deinit does not block the next session", "[esp_insights][send]")
+{
+    /* queue a send on a work queue that has not started */
+    send_setup();
+    TEST_ASSERT_EQUAL(ESP_OK, esp_rmaker_work_queue_deinit());
+    TEST_ASSERT_EQUAL(ESP_OK, esp_rmaker_work_queue_init());
+    esp_insights_transport_config_t transport = {
+        .callbacks.data_send = fake_data_send,
+    };
+    s_up = true;
+    TEST_ASSERT_EQUAL(ESP_OK, esp_insights_transport_register(&transport));
+    test_fake_wifi_set(true);
+    TEST_ASSERT_EQUAL(ESP_OK, esp_insights_enable(&s_config));
+    esp_event_post(ESP_DIAG_DATA_STORE_EVENT, ESP_DIAG_DATA_STORE_EVENT_CRITICAL_DATA_LOW_MEM,
+                   NULL, 0, portMAX_DELAY);
+    vTaskDelay(pdMS_TO_TICKS(50));
+    /* deletes the work queue and the send queued on it */
+    esp_insights_deinit();
+
+    enable_with_fake_transport(true);
+    int room = queue_room();
+    int left = room_after_low_mem_event();
+    printf("room %d, after the event %d\n", room, left);
+
+    send_teardown();
+    TEST_ASSERT_EQUAL_MESSAGE(room - 1, left, "a low memory event queued no send after the deinit");
+}
+
+#endif /* CONFIG_ESP_INSIGHTS_ENABLED */
