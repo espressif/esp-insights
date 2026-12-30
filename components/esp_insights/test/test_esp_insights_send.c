@@ -20,6 +20,7 @@
 #include <esp_diag_data_store.h>
 #include <esp_insights.h>
 #include <esp_insights_internal.h>
+#include "esp_insights_client_data.h"
 #include "test_fake_wifi.h"
 
 #if CONFIG_ESP_INSIGHTS_ENABLED
@@ -112,6 +113,20 @@ static bool s_up;
 static int s_calls;
 static int s_boot_sends;
 
+static int s_meta_sends;
+static bool s_meta_async; /* metadata is acked later, like over MQTT */
+
+static bool has_text(const void *data, size_t len, const char *text)
+{
+    size_t n = strlen(text);
+    for (size_t i = 0; i + n <= len; i++) {
+        if (memcmp((const uint8_t *) data + i, text, n) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
 /* Dropped sends left that log a warning, like the MQTT glue. The limit ends a send
  * loop, so a regression fails the test instead of hanging it.
  */
@@ -127,14 +142,19 @@ static int fake_data_send(void *data, size_t len)
         }
         return -1;
     }
-    /* Only the boot message has the chip revision */
-    const char *key = "chip_rev";
-    size_t n = strlen(key);
-    for (size_t i = 0; i + n <= len; i++) {
-        if (memcmp((uint8_t *) data + i, key, n) == 0) {
-            s_boot_sends++;
-            break;
+    /* The first byte is the message type. 3 is metadata, and the metadata of
+     * the command-response configs. Only the first one lists metrics or params.
+     */
+    if (len > 0 && ((uint8_t *) data)[0] == 3 &&
+            (has_text(data, len, "metrics") || has_text(data, len, "params"))) {
+        s_meta_sends++;
+        if (s_meta_async) {
+            return 7;   /* never acked */
         }
+    }
+    /* Only the boot message has the chip revision */
+    if (has_text(data, len, "chip_rev")) {
+        s_boot_sends++;
     }
     return 0;
 }
@@ -148,6 +168,7 @@ static void enable_with_fake_transport(bool up)
     s_up = up;
     s_calls = 0;
     s_boot_sends = 0;
+    s_meta_sends = 0;
     TEST_ASSERT_EQUAL(ESP_OK, esp_insights_transport_register(&transport));
     test_fake_wifi_set(true);
     TEST_ASSERT_EQUAL(ESP_OK, esp_insights_enable(&s_config));
@@ -321,5 +342,26 @@ TEST_CASE("insights send: dropped sends with a full store do not loop", "[esp_in
     send_teardown();
     TEST_ASSERT_LESS_THAN_MESSAGE(10, calls, "dropped sends kept queuing sends");
 }
+
+#if CONFIG_DIAG_ENABLE_METRICS || CONFIG_DIAG_ENABLE_VARIABLES
+TEST_CASE("insights send: metadata in flight is not sent again", "[esp_insights][send]")
+{
+    /* the metadata reads as changed until its ack stores the CRC */
+    send_setup();
+    TEST_ASSERT_EQUAL(ESP_OK, esp_insights_meta_nvs_crc_set(~esp_diag_meta_crc_get()));
+    s_meta_async = true;
+    enable_with_fake_transport(true);
+    int first = s_meta_sends;
+    TEST_ASSERT_EQUAL(ESP_OK, esp_insights_send_data());
+    settle();
+    int total = s_meta_sends;
+    s_meta_async = false;
+    printf("metadata sends: enable %d, total %d\n", first, total);
+
+    send_teardown();
+    TEST_ASSERT_EQUAL_MESSAGE(1, first, "enable did not send the metadata");
+    TEST_ASSERT_EQUAL_MESSAGE(1, total, "the metadata in flight was sent again");
+}
+#endif
 
 #endif /* CONFIG_ESP_INSIGHTS_ENABLED */

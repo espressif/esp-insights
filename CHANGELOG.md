@@ -4,6 +4,7 @@
 - esp_insights: A burst of low memory events queues one send. Each event queued its own send, and a burst could fill the RainMaker work queue.
 - esp_insights: Send at once when MQTT connects, if the boot message is still unsent. This covers every transport that publishes through the rmaker_common MQTT glue, such as the built-in MQTT transport and the one in RainMaker apps. The glue drops a publish while it connects, and the first send after a boot comes in that window. The boot message then waited for the next periodic send. A crash before that overwrote the core dump, so the earlier crash was never reported.
 - esp_insights: After a failed send, a low memory event does not queue a send. The next periodic send or an MQTT connect sends again. While MQTT connects, each dropped publish logged a warning. With a full store, that log posted the event again, and the sends looped.
+- esp_insights: Metadata in flight is not sent again until its ack is overdue. Two sends back to back, such as the first send and an MQTT connect, sent it twice after a firmware update.
 
 ## 17-Dec-2026 (esp_insights 1.4.0, esp_diagnostics 1.4.0, esp_diag_data_store 1.2.0)
 

@@ -108,6 +108,7 @@ typedef struct {
 #if SEND_INSIGHTS_META
     bool meta_msg_pending;
     uint32_t meta_msg_id;
+    TickType_t meta_msg_tick;   /* when meta_msg_id was sent */
     uint32_t meta_crc;
 #endif /* SEND_INSIGHTS_META */
     bool data_send_inprogress;
@@ -601,6 +602,7 @@ static void send_insights_meta(void)
         xSemaphoreTake(s_insights_data.data_lock, portMAX_DELAY);
         s_insights_data.meta_msg_pending = true;
         s_insights_data.meta_msg_id = msg_id;
+        s_insights_data.meta_msg_tick = xTaskGetTickCount();
         xSemaphoreGive(s_insights_data.data_lock);
     } else if (msg_id == 0) {
         esp_insights_meta_nvs_crc_set(s_insights_data.meta_crc);
@@ -781,9 +783,19 @@ static void insights_periodic_handler(void *priv_data)
         s_insights_data.conf_msg_id = -1;
     }
 #endif
+#if SEND_INSIGHTS_META
+    if (s_insights_data.meta_msg_pending &&
+            now - s_insights_data.meta_msg_tick > CLOUD_REPORTING_TIMEOUT_TICKS) {
+        s_insights_data.meta_msg_pending = false;
+    }
+    /* The ack of the metadata in flight stores its CRC. Until then the metadata
+     * still reads as changed, so a send back to back would send it again.
+     */
+    bool meta_in_flight = s_insights_data.meta_msg_pending;
+#endif
     xSemaphoreGive(s_insights_data.data_lock);
 #if SEND_INSIGHTS_META
-    if (insights_meta_changed()) {
+    if (!meta_in_flight && insights_meta_changed()) {
         send_insights_meta();
 #if INSIGHTS_CMD_RESP
         send_insights_conf_meta();
@@ -1244,6 +1256,9 @@ esp_err_t esp_insights_enable(esp_insights_config_t *config)
     s_insights_data.data_send_inprogress = false;
     s_insights_data.send_again = false;
     s_insights_data.send_failed = false;
+#if SEND_INSIGHTS_META
+    s_insights_data.meta_msg_pending = false;
+#endif
     s_insights_data.data_msg_id = 0;
     s_insights_data.data_msg_len = 0;
     xSemaphoreGive(s_insights_data.data_lock);
