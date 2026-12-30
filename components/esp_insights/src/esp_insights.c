@@ -125,6 +125,7 @@ typedef struct {
     bool first_call_queued; /* an esp_insights_first_call() is queued and has not run */
     bool send_queued;   /* a send from queue_send() is queued and has not started */
     TickType_t send_queued_tick;    /* when send_queued was set */
+    bool send_failed;   /* the transport did not take the last message */
     bool enabled;       /* insights enable is done */
     bool log_hook_init; /* the log hook was initialised by insights */
     uint32_t cleanup_gen;   /* a queued cleanup runs only if this has not changed since */
@@ -184,6 +185,16 @@ static void data_send_done(void)
         s_insights_data.send_again = false;
         esp_rmaker_work_queue_add_task(insights_periodic_handler, NULL);
     }
+}
+
+/* Sends a message, and notes whether the transport took it */
+static int transport_send(void *data, size_t len)
+{
+    int msg_id = esp_insights_transport_data_send(data, len);
+    xSemaphoreTake(s_insights_data.data_lock, portMAX_DELAY);
+    s_insights_data.send_failed = msg_id < 0;
+    xSemaphoreGive(s_insights_data.data_lock);
+    return msg_id;
 }
 
 extern esp_err_t esp_insights_cmd_resp_init(void);
@@ -521,7 +532,7 @@ static void send_boottime_data(void)
     ESP_LOGI(TAG, "Sending boottime data of length: %d", len);
     insights_dbg_dump(s_insights_data.scratch_buf, len);
 #endif
-    int msg_id = esp_insights_transport_data_send(s_insights_data.scratch_buf, len);
+    int msg_id = transport_send(s_insights_data.scratch_buf, len);
     s_insights_data.boot_msg_id = msg_id;
     s_insights_data.boot_msg_tick = xTaskGetTickCount();
     if (msg_id > 0) {
@@ -585,7 +596,7 @@ static void send_insights_meta(void)
     ESP_LOGI(TAG, "Insights meta data length %d", len);
     insights_dbg_dump(s_insights_data.scratch_buf, len);
 #endif
-    int msg_id = esp_insights_transport_data_send(s_insights_data.scratch_buf, len);
+    int msg_id = transport_send(s_insights_data.scratch_buf, len);
     if (msg_id > 0) {
         xSemaphoreTake(s_insights_data.data_lock, portMAX_DELAY);
         s_insights_data.meta_msg_pending = true;
@@ -618,7 +629,7 @@ static void send_insights_conf_meta(void)
     ESP_LOGI(TAG, "Insights conf meta data length %d", len);
     insights_dbg_dump(s_insights_data.scratch_buf, len);
 #endif
-    int msg_id = esp_insights_transport_data_send(s_insights_data.scratch_buf, len);
+    int msg_id = transport_send(s_insights_data.scratch_buf, len);
     xSemaphoreTake(s_insights_data.data_lock, portMAX_DELAY);
     /* > 0: in flight, the ack sets it to 0. 0: sent. -1: failed, sent again next period */
     s_insights_data.conf_msg_id = (msg_id >= 0) ? msg_id : -1;
@@ -708,7 +719,7 @@ static void send_insights_data(void)
     ESP_LOGI(TAG, "Sending data of length: %d", len);
     insights_dbg_dump(s_insights_data.scratch_buf, len);
 #endif
-    int msg_id = esp_insights_transport_data_send(s_insights_data.scratch_buf, len);
+    int msg_id = transport_send(s_insights_data.scratch_buf, len);
     if (msg_id > 0) {
         xSemaphoreTake(s_insights_data.data_lock, portMAX_DELAY);
         s_insights_data.data_msg_len = critical_consumed;
@@ -813,7 +824,8 @@ static void mqtt_event_handler(void *arg, esp_event_base_t event_base,
      * periodic interval.
      */
     xSemaphoreTake(s_insights_data.data_lock, portMAX_DELAY);
-    bool owed = s_insights_data.enabled && s_insights_data.boot_msg_id == -1;
+    bool owed = s_insights_data.enabled &&
+                (s_insights_data.boot_msg_id == -1 || s_insights_data.send_failed);
     xSemaphoreGive(s_insights_data.data_lock);
     /* One queued send at most, shared with the low memory events */
     if (owed && queue_send() != ESP_OK) {
@@ -867,7 +879,14 @@ static void data_store_event_handler(void* arg, esp_event_base_t event_base,
             ESP_LOGI(TAG, "ESP_DIAG_DATA_STORE_EVENT_%sCRITICAL_DATA_LOW_MEM",
                     event_id == ESP_DIAG_DATA_STORE_EVENT_CRITICAL_DATA_LOW_MEM ? "" : "NON_");
 #endif
-            if (is_insights_active() == true) {
+            /* After a failed send, the next periodic send or an MQTT connect sends
+             * again. Each publish the MQTT glue drops logs a warning. With a full
+             * store, that log posts this event again, so sending now would loop.
+             */
+            xSemaphoreTake(s_insights_data.data_lock, portMAX_DELAY);
+            bool send_failed = s_insights_data.send_failed;
+            xSemaphoreGive(s_insights_data.data_lock);
+            if (is_insights_active() == true && !send_failed) {
                 queue_send();
             }
             break;
@@ -1224,6 +1243,7 @@ esp_err_t esp_insights_enable(esp_insights_config_t *config)
     /* A send that was in flight at disable never completes. Start clean. */
     s_insights_data.data_send_inprogress = false;
     s_insights_data.send_again = false;
+    s_insights_data.send_failed = false;
     s_insights_data.data_msg_id = 0;
     s_insights_data.data_msg_len = 0;
     xSemaphoreGive(s_insights_data.data_lock);

@@ -6,6 +6,7 @@
 
 #include <string.h>
 #include <esp_err.h>
+#include <esp_log.h>
 #include <esp_event.h>
 #include <esp_netif.h>
 #include <nvs_flash.h>
@@ -111,10 +112,19 @@ static bool s_up;
 static int s_calls;
 static int s_boot_sends;
 
+/* Dropped sends left that log a warning, like the MQTT glue. The limit ends a send
+ * loop, so a regression fails the test instead of hanging it.
+ */
+static int s_drop_warns;
+
 static int fake_data_send(void *data, size_t len)
 {
     s_calls++;
     if (!s_up) {
+        if (s_drop_warns > 0) {
+            s_drop_warns--;
+            ESP_LOGW("send_test", "Dropping publish: MQTT connect in progress");
+        }
         return -1;
     }
     /* Only the boot message has the chip revision */
@@ -250,6 +260,66 @@ TEST_CASE("insights send: an MQTT reconnect with nothing dropped queues no send"
     send_teardown();
     TEST_ASSERT_EQUAL_MESSAGE(1, boot_sends, "enable did not send the boot message");
     TEST_ASSERT_EQUAL_MESSAGE(room, left, "a reconnect queued a send with nothing to send");
+}
+
+TEST_CASE("insights send: after a failed send, low memory events wait for MQTT to connect", "[esp_insights][send]")
+{
+    enable_with_fake_transport(true);
+    int room = queue_room();
+
+    s_up = false;
+    ESP_LOGE("send_test", "a record to send");
+    TEST_ASSERT_EQUAL(ESP_OK, esp_insights_send_data());
+    settle();
+    int after_event = room_after_low_mem_event();
+
+    hold_queue();
+    post_mqtt_connected();
+    vTaskDelay(pdMS_TO_TICKS(50));
+    int after_connect = fill_queue();
+    release_queue(after_connect + 1);
+    printf("room %d, after the event %d, after the connect %d\n", room, after_event, after_connect);
+
+    send_teardown();
+    TEST_ASSERT_EQUAL_MESSAGE(room, after_event, "a low memory event queued a send after a failed send");
+    TEST_ASSERT_EQUAL_MESSAGE(room - 1, after_connect, "a connect queued no send after a failed send");
+}
+
+TEST_CASE("insights send: dropped sends with a full store do not loop", "[esp_insights][send]")
+{
+    /* Each drop logs a warning. With a full store, that log fails and posts the
+     * low memory event again.
+     */
+    send_setup();
+    esp_insights_transport_config_t transport = {
+        .callbacks.data_send = fake_data_send,
+    };
+    esp_insights_config_t config = s_config;
+    config.log_type = ESP_DIAG_LOG_TYPE_ERROR | ESP_DIAG_LOG_TYPE_WARNING;
+    s_up = false;
+    s_drop_warns = 100;
+    TEST_ASSERT_EQUAL(ESP_OK, esp_insights_transport_register(&transport));
+    test_fake_wifi_set(true);
+    TEST_ASSERT_EQUAL(ESP_OK, esp_insights_enable(&config));
+    settle();
+
+    /* fill the critical store */
+    for (int i = 0; i < 150; i++) {
+        ESP_LOGE("send_test", "a record that fills the critical store, number %d", i);
+    }
+    /* With the store full, this log fails and posts the low memory event */
+    s_calls = 0;
+    s_drop_warns = 50;
+    ESP_LOGE("send_test", "one more record for the full store");
+    vTaskDelay(pdMS_TO_TICKS(2000));
+    int calls = s_calls;
+    s_drop_warns = 0;
+    s_up = true;
+    settle();
+    printf("sends in 2 s with a full store: %d\n", calls);
+
+    send_teardown();
+    TEST_ASSERT_LESS_THAN_MESSAGE(10, calls, "dropped sends kept queuing sends");
 }
 
 #endif /* CONFIG_ESP_INSIGHTS_ENABLED */
