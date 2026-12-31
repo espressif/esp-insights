@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2021-2024 Espressif Systems (Shanghai) CO LTD
+ * SPDX-FileCopyrightText: 2021-2026 Espressif Systems (Shanghai) CO LTD
  *
  * SPDX-License-Identifier: Apache-2.0
  */
@@ -26,6 +26,7 @@
 #include <esp_rmaker_utils.h>
 #include <esp_rmaker_factory.h>
 #include <esp_rmaker_work_queue.h>
+#include <esp_rmaker_common_events.h>
 #include <esp_insights.h>
 #include <esp_insights_internal.h>
 
@@ -107,6 +108,7 @@ typedef struct {
 #if SEND_INSIGHTS_META
     bool meta_msg_pending;
     uint32_t meta_msg_id;
+    TickType_t meta_msg_tick;   /* when meta_msg_id was sent */
     uint32_t meta_crc;
 #endif /* SEND_INSIGHTS_META */
     bool data_send_inprogress;
@@ -122,6 +124,9 @@ typedef struct {
 #endif
     bool init_done;     /* esp_insights_init() done, until esp_insights_deinit() */
     bool first_call_queued; /* an esp_insights_first_call() is queued and has not run */
+    bool send_queued;   /* a send from queue_send() is queued and has not started */
+    TickType_t send_queued_tick;    /* when send_queued was set */
+    bool send_failed;   /* the transport did not take the last message */
     bool enabled;       /* insights enable is done */
     bool log_hook_init; /* the log hook was initialised by insights */
     uint32_t cleanup_gen;   /* a queued cleanup runs only if this has not changed since */
@@ -134,6 +139,43 @@ static esp_insights_entry_t *s_periodic_insights_entry;
 
 static void insights_periodic_handler(void *priv_data);
 
+/* Runs the send that queue_send() queued */
+static void queued_send_handler(void *priv_data)
+{
+    xSemaphoreTake(s_insights_data.data_lock, portMAX_DELAY);
+    s_insights_data.send_queued = false;
+    xSemaphoreGive(s_insights_data.data_lock);
+    insights_periodic_handler(priv_data);
+}
+
+/* Queues a send for an event. Events that come before it starts share it,
+ * so a burst of events adds at most one entry to the work queue.
+ * Whoever deletes the work queue drops the queued send. RainMaker can delete it
+ * without an Insights deinit, so a send queued a timeout ago counts as lost.
+ */
+static esp_err_t queue_send(void)
+{
+    xSemaphoreTake(s_insights_data.data_lock, portMAX_DELAY);
+    TickType_t now = xTaskGetTickCount();
+    bool queue = !s_insights_data.send_queued ||
+                 now - s_insights_data.send_queued_tick > CLOUD_REPORTING_TIMEOUT_TICKS;
+    if (queue) {
+        s_insights_data.send_queued = true;
+        s_insights_data.send_queued_tick = now;
+    }
+    xSemaphoreGive(s_insights_data.data_lock);
+    if (!queue) {
+        return ESP_OK;
+    }
+    esp_err_t err = esp_rmaker_work_queue_add_task(queued_send_handler, NULL);
+    if (err != ESP_OK) {
+        xSemaphoreTake(s_insights_data.data_lock, portMAX_DELAY);
+        s_insights_data.send_queued = false;
+        xSemaphoreGive(s_insights_data.data_lock);
+    }
+    return err;
+}
+
 /* Ends the data send in progress. Must be called with data_lock held.
  * A send requested meanwhile, such as on a low memory event, runs now.
  */
@@ -144,6 +186,16 @@ static void data_send_done(void)
         s_insights_data.send_again = false;
         esp_rmaker_work_queue_add_task(insights_periodic_handler, NULL);
     }
+}
+
+/* Sends a message, and notes whether the transport took it */
+static int transport_send(void *data, size_t len)
+{
+    int msg_id = esp_insights_transport_data_send(data, len);
+    xSemaphoreTake(s_insights_data.data_lock, portMAX_DELAY);
+    s_insights_data.send_failed = msg_id < 0;
+    xSemaphoreGive(s_insights_data.data_lock);
+    return msg_id;
 }
 
 extern esp_err_t esp_insights_cmd_resp_init(void);
@@ -300,9 +352,9 @@ static esp_err_t esp_insights_register_periodic_handler(esp_rmaker_work_fn_t wor
     if (queued) {
         return ESP_OK;
     }
-    /* Rainmaker work queue execution start after MQTT connection is established,
-     * esp_insights_first_call() will be executed after MQTT connection is established.
-     * It add the work_fn to the queue and start the periodic timer.
+    /* esp_insights_first_call() adds work_fn to the queue and starts the periodic
+     * timer. The work queue can run it before MQTT connects, as in RainMaker apps.
+     * A send that MQTT drops then goes out when MQTT connects.
      */
     esp_err_t ret = esp_rmaker_work_queue_add_task(esp_insights_first_call, s_periodic_insights_entry);
     if (ret != ESP_OK) {
@@ -481,7 +533,7 @@ static void send_boottime_data(void)
     ESP_LOGI(TAG, "Sending boottime data of length: %d", len);
     insights_dbg_dump(s_insights_data.scratch_buf, len);
 #endif
-    int msg_id = esp_insights_transport_data_send(s_insights_data.scratch_buf, len);
+    int msg_id = transport_send(s_insights_data.scratch_buf, len);
     s_insights_data.boot_msg_id = msg_id;
     s_insights_data.boot_msg_tick = xTaskGetTickCount();
     if (msg_id > 0) {
@@ -545,11 +597,12 @@ static void send_insights_meta(void)
     ESP_LOGI(TAG, "Insights meta data length %d", len);
     insights_dbg_dump(s_insights_data.scratch_buf, len);
 #endif
-    int msg_id = esp_insights_transport_data_send(s_insights_data.scratch_buf, len);
+    int msg_id = transport_send(s_insights_data.scratch_buf, len);
     if (msg_id > 0) {
         xSemaphoreTake(s_insights_data.data_lock, portMAX_DELAY);
         s_insights_data.meta_msg_pending = true;
         s_insights_data.meta_msg_id = msg_id;
+        s_insights_data.meta_msg_tick = xTaskGetTickCount();
         xSemaphoreGive(s_insights_data.data_lock);
     } else if (msg_id == 0) {
         esp_insights_meta_nvs_crc_set(s_insights_data.meta_crc);
@@ -578,7 +631,7 @@ static void send_insights_conf_meta(void)
     ESP_LOGI(TAG, "Insights conf meta data length %d", len);
     insights_dbg_dump(s_insights_data.scratch_buf, len);
 #endif
-    int msg_id = esp_insights_transport_data_send(s_insights_data.scratch_buf, len);
+    int msg_id = transport_send(s_insights_data.scratch_buf, len);
     xSemaphoreTake(s_insights_data.data_lock, portMAX_DELAY);
     /* > 0: in flight, the ack sets it to 0. 0: sent. -1: failed, sent again next period */
     s_insights_data.conf_msg_id = (msg_id >= 0) ? msg_id : -1;
@@ -668,7 +721,7 @@ static void send_insights_data(void)
     ESP_LOGI(TAG, "Sending data of length: %d", len);
     insights_dbg_dump(s_insights_data.scratch_buf, len);
 #endif
-    int msg_id = esp_insights_transport_data_send(s_insights_data.scratch_buf, len);
+    int msg_id = transport_send(s_insights_data.scratch_buf, len);
     if (msg_id > 0) {
         xSemaphoreTake(s_insights_data.data_lock, portMAX_DELAY);
         s_insights_data.data_msg_len = critical_consumed;
@@ -730,9 +783,19 @@ static void insights_periodic_handler(void *priv_data)
         s_insights_data.conf_msg_id = -1;
     }
 #endif
+#if SEND_INSIGHTS_META
+    if (s_insights_data.meta_msg_pending &&
+            now - s_insights_data.meta_msg_tick > CLOUD_REPORTING_TIMEOUT_TICKS) {
+        s_insights_data.meta_msg_pending = false;
+    }
+    /* The ack of the metadata in flight stores its CRC. Until then the metadata
+     * still reads as changed, so a send back to back would send it again.
+     */
+    bool meta_in_flight = s_insights_data.meta_msg_pending;
+#endif
     xSemaphoreGive(s_insights_data.data_lock);
 #if SEND_INSIGHTS_META
-    if (insights_meta_changed()) {
+    if (!meta_in_flight && insights_meta_changed()) {
         send_insights_meta();
 #if INSIGHTS_CMD_RESP
         send_insights_conf_meta();
@@ -757,6 +820,30 @@ static void insights_periodic_handler(void *priv_data)
         xSemaphoreGive(s_insights_data.data_lock);
     }
     send_insights_data();
+}
+
+/* The MQTT glue in rmaker_common drops a publish while it connects. This covers
+ * every transport that publishes through it, such as the built-in MQTT transport
+ * and the one in RainMaker apps.
+ */
+static void mqtt_event_handler(void *arg, esp_event_base_t event_base,
+                               int32_t event_id, void *event_data)
+{
+    if (event_base != RMAKER_COMMON_EVENT || event_id != RMAKER_MQTT_EVENT_CONNECTED) {
+        return;
+    }
+    /* Send only what a dropped publish left behind. A reconnect alone keeps the
+     * periodic interval.
+     */
+    xSemaphoreTake(s_insights_data.data_lock, portMAX_DELAY);
+    bool owed = s_insights_data.enabled &&
+                (s_insights_data.boot_msg_id == -1 || s_insights_data.send_failed);
+    xSemaphoreGive(s_insights_data.data_lock);
+    /* One queued send at most, shared with the low memory events */
+    if (owed && queue_send() != ESP_OK) {
+        /* Not a warning: the log hook would store it */
+        ESP_LOGI(TAG, "Work queue full. The data goes out with the next periodic send.");
+    }
 }
 
 esp_err_t esp_insights_send_data(void)
@@ -804,8 +891,15 @@ static void data_store_event_handler(void* arg, esp_event_base_t event_base,
             ESP_LOGI(TAG, "ESP_DIAG_DATA_STORE_EVENT_%sCRITICAL_DATA_LOW_MEM",
                     event_id == ESP_DIAG_DATA_STORE_EVENT_CRITICAL_DATA_LOW_MEM ? "" : "NON_");
 #endif
-            if (is_insights_active() == true) {
-                esp_rmaker_work_queue_add_task(insights_periodic_handler, NULL);
+            /* After a failed send, the next periodic send or an MQTT connect sends
+             * again. Each publish the MQTT glue drops logs a warning. With a full
+             * store, that log posts this event again, so sending now would loop.
+             */
+            xSemaphoreTake(s_insights_data.data_lock, portMAX_DELAY);
+            bool send_failed = s_insights_data.send_failed;
+            xSemaphoreGive(s_insights_data.data_lock);
+            if (is_insights_active() == true && !send_failed) {
+                queue_send();
             }
             break;
         }
@@ -1000,6 +1094,7 @@ static void esp_insights_teardown(void)
     /* Unregister returns only after a running handler has finished */
     esp_event_handler_unregister(INSIGHTS_EVENT, ESP_EVENT_ANY_ID, insights_event_handler);
     esp_event_handler_unregister(ESP_DIAG_DATA_STORE_EVENT, ESP_EVENT_ANY_ID, data_store_event_handler);
+    esp_event_handler_unregister(RMAKER_COMMON_EVENT, RMAKER_MQTT_EVENT_CONNECTED, mqtt_event_handler);
     esp_diag_data_store_deinit();
 }
 
@@ -1047,8 +1142,9 @@ void esp_insights_deinit(void)
         free(s_insights_data.node_id);
         s_insights_data.node_id = NULL;
     }
-    /* The work queue is gone, and so is a first call queued on it */
+    /* The work queue is gone, and so are a first call and a send queued on it */
     s_insights_data.first_call_queued = false;
+    s_insights_data.send_queued = false;
     s_insights_data.init_done = false;
 }
 
@@ -1159,6 +1255,10 @@ esp_err_t esp_insights_enable(esp_insights_config_t *config)
     /* A send that was in flight at disable never completes. Start clean. */
     s_insights_data.data_send_inprogress = false;
     s_insights_data.send_again = false;
+    s_insights_data.send_failed = false;
+#if SEND_INSIGHTS_META
+    s_insights_data.meta_msg_pending = false;
+#endif
     s_insights_data.data_msg_id = 0;
     s_insights_data.data_msg_len = 0;
     xSemaphoreGive(s_insights_data.data_lock);
@@ -1207,6 +1307,11 @@ esp_err_t esp_insights_enable(esp_insights_config_t *config)
     err = esp_event_handler_register(ESP_DIAG_DATA_STORE_EVENT, ESP_EVENT_ANY_ID, data_store_event_handler, NULL);
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "Failed to register event handler for DIAG_DATA_STORE_EVENT");
+        goto enable_err;
+    }
+    err = esp_event_handler_register(RMAKER_COMMON_EVENT, RMAKER_MQTT_EVENT_CONNECTED, mqtt_event_handler, NULL);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "Failed to register event handler for RMAKER_COMMON_EVENT");
         goto enable_err;
     }
     err = esp_diag_data_store_init();
